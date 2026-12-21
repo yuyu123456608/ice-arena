@@ -1860,6 +1860,23 @@ window.SFX_DATA = {
     { x: 2.8, z: -21.4 }, { x: 4.8, z: -21.9 }, { x: 20.8, z: -21.6 }, { x: 20.4, z: -19.4 }
   ];
 
+  // 汽车旅馆（L 形 + 泳池庭院）：一层 + 二层（y = MOTEL_H1）兜底出生点。
+  // 全部坐标都用 canStandAt 逐点实测过（可站、不压家具、四周留 1 格身位）；motel 出生点不做随机抖动
+  const MOTEL_H1 = 3.36;             // 汽车旅馆二层楼面高度（与 buildMotel 的 H1 一致）
+  const SPAWN_T_MOTEL = [
+    { x: -13.0, z: -11.05 }, { x: -7.0, z: -11.05 }, { x: 1.0, z: -11.05 }, { x: 7.0, z: -11.05 },
+    { x: -10.8, z: 3.8 }, { x: 7.6, z: 4.6 }, { x: 11.4, z: -2.0 }, { x: 11.4, z: -12.0 },
+    { x: 2.6, z: -7.0 }, { x: -6.2, z: -1.0 }, { x: -3.8, z: -7.4 },
+    { x: -13.0, z: -11.05, y: 3.36 }, { x: -5.0, z: -11.05, y: 3.36 }, { x: 5.6, z: -11.05, y: 3.36 },
+    { x: -13.0, z: -5.6, y: 3.36 }, { x: -12.0, z: -2.3, y: 3.36 }
+  ];
+  const SPAWN_CT_MOTEL = [
+    { x: -15.0, z: -11.05 }, { x: -9.0, z: -11.05 }, { x: 3.0, z: -11.05 },
+    { x: -10.8, z: -9.2 }, { x: -10.8, z: -5.2 }, { x: -6.6, z: -0.2 }, { x: 9.8, z: -1.0 },
+    { x: -15.0, z: -11.05, y: 3.36 }, { x: -8.8, z: -11.05, y: 3.36 }, { x: 3.0, z: -11.05, y: 3.36 },
+    { x: -14.2, z: -8.6, y: 3.36 }, { x: -11.0, z: -3.4, y: 3.36 }
+  ];
+
   /* ---- 老旧石砖（墙面） ---- */
   function makeStoneBrickTexture() {
     const c = document.createElement('canvas');
@@ -2738,6 +2755,7 @@ window.SFX_DATA = {
     if (cfgGet().map === 'frost') { buildFrost(); return; }
     if (cfgGet().map === 'station') { buildStation(); bakeStatic(); return; }
     if (cfgGet().map === 'yard') { buildYard(); bakeStatic(); ydSnap(); return; }
+    if (cfgGet().map === 'motel') { buildMotel(); bakeStatic(); return; }
 
     /* ==================== 空间站「田」（station） ====================
        拓扑：外环走廊 38~48（宽 10 米）、十字通道 ±4（宽 8 米）、中央大厅 ±20（40×40）。
@@ -5428,6 +5446,962 @@ window.SFX_DATA = {
       bareTree(22.6, 3.0, 3.2);
     }
 
+    /* ==================== 汽车旅馆（motel） ====================
+       L 形外廊式汽车旅馆：长翼两层（x -16.2~9.2 / z -16.2~-10.0，7 间客房 + 二层外廊），
+       短翼单层（x -16.2~-10.0 / z -10.0~6.0，前台·洗衣房·制冰售货·布草库）。
+       两翼夹出 22×15 的泳池庭院：8×5 泳池（0.75m 花砖矮墙围合，挡人不挡弹）、池畔吧台、
+       设备间、4 台车。两处外挂楼梯（庭院东侧上二层外廊 / 短翼南侧上日光浴平台）。
+       美术：1950s 美国公路汽车旅馆 —— 奶油灰泥墙 + 青绿墙裙/门 + 珊瑚檐口 + 粉蓝霓虹。
+       带贴图的材质一律 worldUV（bakeStatic 按世界米数算 UV：盒子多大砖就多大，不再被拉伸）。 */
+    function buildMotel() {
+      const X0 = -16.2, X1 = 9.2, Z0 = -16.2, Z1 = -10.0, SX1 = -10.0, SZ1 = 6.0;
+      const H1 = 3.36, H2 = 6.72, SLAB = 0.20;      // 层高 / 总高 / 楼板厚
+      const ROOM_X = [[-16.0, -12.6], [-12.4, -9.0], [-8.8, -5.4], [-5.2, -1.8],
+                      [-1.6, 1.8], [2.0, 5.4], [5.6, 9.0]];
+      const SW_Z = [[-10.2, -6.35], [-6.15, -2.30], [-2.10, 1.75], [1.95, 5.80]];
+
+      /* ---------- 就地画贴图 ---------- */
+      function mkTex(w, h, draw) {
+        const cv = document.createElement('canvas');
+        cv.width = w; cv.height = h;
+        draw(cv.getContext('2d'), w, h);
+        const t = new THREE.CanvasTexture(cv);
+        t.wrapS = t.wrapT = THREE.RepeatWrapping;
+        if (renderer && renderer.capabilities && renderer.capabilities.getMaxAnisotropy) {
+          t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+        }
+        return t;
+      }
+      // 奶油色灰泥：细颗粒 + 淡淡的横向抹灰纹（不再是满屏黑点）
+      const texStucco = mkTex(256, 256, function (g, w, h) {
+        g.fillStyle = '#d8ccb4'; g.fillRect(0, 0, w, h);
+        for (let y = 0; y < h; y += 8) {
+          g.fillStyle = 'rgba(255,251,238,' + (0.025 + Math.random() * 0.03).toFixed(3) + ')';
+          g.fillRect(0, y, w, 4);
+        }
+        for (let i = 0; i < 420; i++) {
+          g.fillStyle = Math.random() > 0.5 ? 'rgba(255,252,240,0.06)' : 'rgba(104,90,68,0.05)';
+          const s = 1 + Math.random() * 1.6;
+          g.fillRect(Math.random() * w, Math.random() * h, s, s);
+        }
+      });
+      // 4×4 釉面地砖
+      const texTile = mkTex(256, 256, function (g, w, h) {
+        g.fillStyle = '#938d80'; g.fillRect(0, 0, w, h);
+        const s = w / 4;
+        for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) {
+          const v = 0.92 + Math.random() * 0.12;
+          g.fillStyle = 'rgb(' + Math.round(214 * v) + ',' + Math.round(206 * v) + ',' + Math.round(188 * v) + ')';
+          g.fillRect(i * s + 2, j * s + 2, s - 4, s - 4);
+          g.fillStyle = 'rgba(255,255,255,0.07)';
+          g.fillRect(i * s + 3, j * s + 3, s - 6, 4);
+        }
+      });
+      // 8×8 泳池马赛克
+      const texPool = mkTex(256, 256, function (g, w, h) {
+        g.fillStyle = '#0e3a48'; g.fillRect(0, 0, w, h);
+        const s = w / 8;
+        for (let i = 0; i < 8; i++) for (let j = 0; j < 8; j++) {
+          const v = 0.8 + Math.random() * 0.4;
+          g.fillStyle = 'rgb(' + Math.round(44 * v) + ',' + Math.round(126 * v) + ',' + Math.round(146 * v) + ')';
+          g.fillRect(i * s + 1.5, j * s + 1.5, s - 3, s - 3);
+        }
+      });
+      // 沥青：细颗粒，没有乱七八糟的划痕
+      const texAsph = mkTex(256, 256, function (g, w, h) {
+        g.fillStyle = '#26282e'; g.fillRect(0, 0, w, h);
+        for (let i = 0; i < 2400; i++) {
+          g.fillStyle = Math.random() > 0.42 ? 'rgba(150,156,170,0.09)' : 'rgba(0,0,0,0.18)';
+          const s = 0.8 + Math.random() * 1.5;
+          g.fillRect(Math.random() * w, Math.random() * h, s, s);
+        }
+      });
+      // 围墙红砖
+      const texBrick = mkTex(256, 256, function (g, w, h) {
+        g.fillStyle = '#3f3a35'; g.fillRect(0, 0, w, h);
+        const bh = 32, bw = 64;
+        for (let r = 0; r < 8; r++) {
+          const off = (r & 1) ? 32 : 0;
+          for (let bx = -bw; bx < w + bw; bx += bw) {
+            const v = 0.84 + Math.random() * 0.30;
+            g.fillStyle = 'rgb(' + Math.round(124 * v) + ',' + Math.round(92 * v) + ',' + Math.round(80 * v) + ')';
+            g.fillRect(bx + off + 2, r * bh + 2, bw - 4, bh - 4);
+          }
+        }
+      });
+      // 木板（门、床架、吧台、家具）
+      const texWood = mkTex(256, 256, function (g, w, h) {
+        for (let r = 0; r < 8; r++) {
+          const v = 0.86 + Math.random() * 0.26;
+          g.fillStyle = 'rgb(' + Math.round(136 * v) + ',' + Math.round(94 * v) + ',' + Math.round(58 * v) + ')';
+          g.fillRect(0, r * 32, w, 32);
+          g.fillStyle = 'rgba(40,24,10,0.4)'; g.fillRect(0, r * 32, w, 2);
+        }
+      });
+      // 客房地毯：酒红底 + 菱形小花
+      const texCarpet = mkTex(256, 256, function (g, w, h) {
+        g.fillStyle = '#5b2a2c'; g.fillRect(0, 0, w, h);
+        function diamond(cx, cy, col) {
+          g.fillStyle = col;
+          g.beginPath(); g.moveTo(cx, cy - 8); g.lineTo(cx + 8, cy); g.lineTo(cx, cy + 8); g.lineTo(cx - 8, cy);
+          g.closePath(); g.fill();
+        }
+        for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {
+          const cx = x * 32 + 16 + ((y & 1) ? 16 : 0), cy = y * 32 + 16;
+          const col = ((x + y) & 1) ? '#8a5642' : '#3f6d68';
+          diamond(cx, cy, col);
+          if (cx > w - 12) diamond(cx - w, cy, col);
+        }
+      });
+      // 条纹遮阳篷布
+      const texStripe = mkTex(256, 64, function (g, w, h) {
+        for (let i = 0; i < 8; i++) {
+          g.fillStyle = (i & 1) ? '#e9e0c8' : '#2a7a75';
+          g.fillRect(i * 32, 0, 32, h);
+        }
+      });
+      // 屋顶霓虹招牌（1024×512，2:1）
+      const texSign = mkTex(1024, 512, function (g, w, h) {
+        g.fillStyle = '#090811'; g.fillRect(0, 0, w, h);
+        g.fillStyle = '#120f22'; g.fillRect(18, 18, w - 36, h - 36);
+        g.textAlign = 'center'; g.textBaseline = 'middle';
+        g.shadowColor = '#ff2f86'; g.shadowBlur = 42;
+        g.fillStyle = '#ff7fbd';
+        g.font = '900 250px Impact, "Arial Black", Arial, sans-serif';
+        g.fillText('MOTEL', w / 2, 205);
+        g.shadowColor = '#25b8ff'; g.shadowBlur = 26;
+        g.fillStyle = '#a8ecff';
+        g.font = '700 96px Arial, Helvetica, sans-serif';
+        g.fillText('V A C A N C Y', w / 2, 405);
+      });
+      // 吧台小霓虹 "BAR"
+      const texBar = mkTex(256, 128, function (g, w, h) {
+        g.fillStyle = '#0c0a12'; g.fillRect(0, 0, w, h);
+        g.strokeStyle = '#ff3f92'; g.lineWidth = 8; g.strokeRect(8, 8, w - 16, h - 16);
+        g.fillStyle = '#ffd0e6'; g.textAlign = 'center'; g.textBaseline = 'middle';
+        g.shadowColor = '#ff2f86'; g.shadowBlur = 20;
+        g.font = '900 82px Impact, "Arial Black", Arial, sans-serif';
+        g.fillText('BAR', w / 2, h / 2 + 4);
+      });
+
+      /* ---------- 材质 ---------- */
+      function matUV(tex, k, color, em, emI) {            // 按世界米数铺贴图：k = 每米重复次数
+        const m = new THREE.MeshLambertMaterial({ map: tex.clone(), color: color === undefined ? 0xffffff : color });
+        m.map.needsUpdate = true;
+        if (em !== undefined) { m.emissive = new THREE.Color(em); m.emissiveIntensity = emI === undefined ? 1 : emI; }
+        m.userData = { worldUV: k };
+        return m;
+      }
+      function flat(color, em, emI) {
+        const m = new THREE.MeshLambertMaterial({ color: color });
+        if (em !== undefined) { m.emissive = new THREE.Color(em); m.emissiveIntensity = emI === undefined ? 1 : emI; }
+        return m;
+      }
+      const mAsph = matUV(texAsph, 0.30, 0xd0d4de);
+      const mBrick = matUV(texBrick, 0.55, 0xc4b6a8);
+      const mWalk = matUV(texTile, 0.55, 0xc9c2b2, 0x14120e, 0.30);       // 一层外廊地砖（约 0.45m 一块）
+      const mDeckF = matUV(texTile, 0.50, 0xa9a498, 0x13120f, 0.30);      // 二层外廊 / 平台地面
+      const mStep = matUV(texTile, 0.70, 0xa6a195, 0x14120f, 0.30);       // 楼梯踏步
+      const mWall = matUV(texStucco, 0.30, 0xf2e4cd, 0x2a2219, 0.55);     // 外墙奶油灰泥
+      const mWallIn = matUV(texStucco, 0.42, 0xf7ecda, 0x4a4234, 0.85);   // 内墙
+      const mSoffit = matUV(texStucco, 0.45, 0xe4d7bf, 0x6a5a44, 0.80);   // 吊顶
+      const mCarpet = matUV(texCarpet, 0.80, 0xe4d2c6, 0x1c0f0d, 0.70);
+      const mWood = matUV(texWood, 0.80, 0xf0dcc0, 0x1f140b, 0.50);
+      const mAwning = matUV(texStripe, 0.55, 0xf2ece0, 0x38342c, 0.85);
+      const mPool = matUV(texPool, 1.25, 0xb4dbe4, 0x08222a, 0.45);
+      const mPoolRim = matUV(texPool, 1.50, 0xe2eef0, 0x11282e, 0.40);
+      const mSlab = flat(0x6f6b63, 0x171614, 0.6);
+      const mRoof = flat(0x2a2c32);
+      const mConc = flat(0x9b988f, 0x1c1b18, 0.4);
+      const mTrim = flat(0xf0e6d2, 0x3a352c, 0.6);          // 白色木饰线 / 门套 / 扶手
+      const mTeal = flat(0x2d736e, 0x0c1f1e, 0.55);         // 青绿墙裙 / 柱脚
+      const mCoral = flat(0xc96b52, 0x32140d, 0.55);        // 珊瑚色檐口 / 腰带
+      const mSteel = flat(0xb9c1c8, 0x181b1e, 0.45);
+      const mDark = flat(0x33373d, 0x0e0f11, 0.40);
+      const mDoor = flat(0x2a8a84, 0x0d2523, 0.55);
+      const mDoorPanel = flat(0x1f6e69, 0x0a1c1b, 0.50);
+      const mSheet = flat(0xf2ecdc, 0x2c2920, 0.50);
+      const mPillow = flat(0xfbf7ec, 0x34302a, 0.50);
+      const mBlanket = flat(0xb85a48, 0x2a110c, 0.50);
+      const mLine = flat(0xc4beac, 0x2b2922, 0.40);
+      const mGlassDark = flat(0x15212b, 0x0a1118, 0.50);
+      const mGlassLit = flat(0x8f6b3c, 0xc9934e, 0.72);
+      const mTV = flat(0x14161a);
+      const mTVGlass = flat(0x2b4b58, 0x1d4455, 0.90);
+      const mWarm = flat(0xffdca6, 0xffb763, 0.95);
+      const mNeonP = flat(0xff6aa8, 0xff2f7e, 1.00);
+      const mNeonB = flat(0x7fdcff, 0x2fa8e8, 1.00);
+      const mTail = flat(0xd23a30, 0x8e1d14, 0.90);
+      const mCarGlass = flat(0x0f1a24, 0x070d12, 0.40);
+      const mBush = flat(0x2a5535, 0x0a150d, 0.40);
+      const mPoolCap = flat(0xdcd6c4, 0x2c2a24, 0.45);
+      const mTower = flat(0x9a9488, 0x1f1d1a, 0.45);
+      const mPoolTop = new THREE.MeshLambertMaterial({ color: 0x2b879c, transparent: true, opacity: 0.66, emissive: 0x0d3340, emissiveIntensity: 0.35 });
+      const mCarA = flat(0x7a2e2b, 0x1a0807, 0.55);
+      const mCarB = flat(0x2a4466, 0x080e16, 0.50);
+      const mCarC = flat(0x6b7078, 0x111315, 0.50);
+      const mCarD = flat(0xbfae82, 0x1d1910, 0.50);
+      const mParasol = new THREE.MeshLambertMaterial({ map: (function () { const t = texStripe.clone(); t.needsUpdate = true; t.repeat.set(4, 1); return t; })(), color: 0xf2e6d0, emissive: 0x1a1916, emissiveIntensity: 0.4 });
+      const mSign = new THREE.MeshLambertMaterial({ map: texSign, emissive: 0xffffff, emissiveMap: texSign, emissiveIntensity: 0.95 });
+      const mBarSign = new THREE.MeshLambertMaterial({ map: texBar, emissive: 0xffffff, emissiveMap: texBar, emissiveIntensity: 0.95 });
+      const mFabric = flat(0xf4efe2, 0x343028, 0.5);
+
+      // 门牌 / 房号牌（MeshBasic：不受灯光影响，始终清晰）
+      const plateCache = {};
+      function plateMat(txt) {
+        if (plateCache[txt]) return plateCache[txt];
+        const t = mkTex(256, 96, function (g, w, h) {
+          g.fillStyle = '#f3ecdb'; g.fillRect(0, 0, w, h);
+          g.strokeStyle = '#2d736e'; g.lineWidth = 8; g.strokeRect(6, 6, w - 12, h - 12);
+          g.fillStyle = '#1d3b39'; g.textAlign = 'center'; g.textBaseline = 'middle';
+          g.font = '700 54px "Microsoft YaHei", "Arial Black", Arial, sans-serif';
+          g.fillText(txt, w / 2, h / 2 + 3);
+        });
+        plateCache[txt] = new THREE.MeshBasicMaterial({ map: t });
+        return plateCache[txt];
+      }
+
+      /* ---------- 通用盒体：范围式 ---------- */
+      function fr(x0, x1, y0, y1, z0, z1, mat, np) {
+        return addBox((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2,
+          Math.abs(x1 - x0), Math.abs(y1 - y0), Math.abs(z1 - z0), mat, false, !!np);
+      }
+      function vs(x0, x1, y0, y1, z0, z1, mat) {
+        return addBox((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2,
+          Math.abs(x1 - x0), Math.abs(y1 - y0), Math.abs(z1 - z0), mat, true, false);
+      }
+      function colBox(x0, y0, z0, x1, y1, z1, np) {          // 不可见碰撞盒
+        colliders.push({ min: [Math.min(x0, x1), Math.min(y0, y1), Math.min(z0, z1)],
+          max: [Math.max(x0, x1), Math.max(y0, y1), Math.max(z0, z1)], noPen: !!np });
+      }
+      // 沿 X 延伸的墙，带一个门洞（门洞上下留门楣）
+      function wallDx(x0, x1, y0, y1, z0, z1, dx0, dx1, dh, mat, np) {
+        if (dx0 > x0) fr(x0, dx0, y0, y1, z0, z1, mat, np);
+        if (x1 > dx1) fr(dx1, x1, y0, y1, z0, z1, mat, np);
+        fr(dx0, dx1, y0 + dh, y1, z0, z1, mat, np);
+      }
+      // 沿 Z 延伸的墙，带一个门洞
+      function wallDz(z0, z1, y0, y1, x0, x1, dz0, dz1, dh, mat, np) {
+        if (dz0 > z0) fr(x0, x1, y0, y1, z0, dz0, mat, np);
+        if (z1 > dz1) fr(x0, x1, y0, y1, dz1, z1, mat, np);
+        fr(x0, x1, y0 + dh, y1, dz0, dz1, mat, np);
+      }
+      // 斜向细杆（楼梯扶手 / 梯梁）：x 不变，从 (y0,z0) 斜到 (y1,z1)
+      function slopeZBar(x, y0, z0, y1, z1, w, th, mat) {
+        const dy = y1 - y0, dz = z1 - z0, len = Math.hypot(dy, dz);
+        const m = new THREE.Mesh(new THREE.BoxGeometry(w, th, len), mat);
+        m.position.set(x, (y0 + y1) / 2, (z0 + z1) / 2);
+        m.rotation.x = Math.atan2(-dy, dz);
+        worldGroup.add(m);
+        return m;
+      }
+
+      /* ---------- 环境：深夜蓝 + 粉色霓虹 ---------- */
+      if (G.hemi) {
+        G.hemi.color.setHex(0x9fb4e2); G.hemi.groundColor.setHex(0x1d1f28); G.hemi.intensity = 0.90;
+        G.dir.color.setHex(0xc4d6ff); G.dir.intensity = 0.70;
+        G.fill.color.setHex(0xffb0c8); G.fill.intensity = 0.30;
+        scene.fog.color.setHex(0x0f1526); scene.fog.near = 32; scene.fog.far = 115;
+        scene.background = new THREE.Color(0x0f1526);
+      }
+
+      /* ---------- 地面 / 外圈围墙 / 停车标线 ---------- */
+      fr(-18.8, 13.8, -0.40, 0.00, -18.8, 7.8, mAsph, true);
+      const WH = 3.6, WT = 0.35;
+      fr(-18.6, 13.6, 0, WH, -18.6, -18.6 + WT, mBrick, true);         // 北围墙
+      fr(-18.6, 13.6, 0, WH, 7.5 - WT, 7.5, mBrick, true);             // 南围墙
+      fr(-18.6, -18.6 + WT, 0, WH, -18.6, 7.5, mBrick, true);          // 西围墙
+      fr(13.6 - WT, 13.6, 0, WH, -18.6, 7.5, mBrick, true);            // 东围墙
+      // 围墙压顶（白色石檐）+ 墙脚青绿压边
+      vs(-18.64, 13.64, WH, WH + 0.12, -18.64, -18.21, mTrim);
+      vs(-18.64, 13.64, WH, WH + 0.12, 7.11, 7.54, mTrim);
+      vs(-18.64, -18.21, WH, WH + 0.12, -18.6, 7.5, mTrim);
+      vs(13.21, 13.64, WH, WH + 0.12, -18.6, 7.5, mTrim);
+      vs(-18.25, 13.25, 0, 0.16, 7.14, 7.17, mTeal);
+      vs(13.25, 13.28, 0, 0.16, -18.25, 7.14, mTeal);
+      // 停车位白线（纯视觉）
+      for (let i = 0; i < 5; i++) {
+        const bx0 = -15.0 + i * 2.9;
+        vs(bx0, bx0 + 0.10, 0.005, 0.02, 1.2, 5.4, mLine);
+        vs(bx0, bx0 + 2.9, 0.005, 0.02, 5.3, 5.4, mLine);
+      }
+      for (let i = 0; i < 4; i++) {
+        const bz0 = -9.2 + i * 2.9;
+        vs(10.0, 12.6, 0.005, 0.02, bz0, bz0 + 0.10, mLine);
+      }
+
+      /* ---------- 外廊地砖 / 池畔平台 ---------- */
+      vs(X0, X1, 0.00, 0.035, Z1 - 1.80, Z1, mWalk);                   // 长翼一层外廊
+      vs(SX1 - 1.60, SX1, 0.00, 0.035, Z1, SZ1, mWalk);                // 短翼一层外廊
+      vs(-9.4, 6.6, 0.00, 0.026, -9.70, -4.90, mWalk);                 // 庭院北侧池畔平台（躺椅区）
+      vs(-5.4, 6.4, 0.00, 0.026, -4.90, 2.90, mWalk);                  // 泳池四周池畔平台
+      vs(-9.4, 6.6, 0.004, 0.016, -9.86, -9.70, mDark);                // 排水明沟（平台北缘）
+      vs(-5.4, 6.4, 0.004, 0.016, 2.90, 3.06, mDark);                  // 排水明沟（平台南缘）
+      vs(-17.2, 12.8, 0.005, 0.02, 6.10, 6.30, mDark);                 // 停车带排水沟
+
+      /* ---------- 长翼：外墙 ---------- */
+      fr(X0, X0 + 0.30, 0, H1, Z0, SZ1, mWall, true);                  // 西端墙（含短翼西墙）
+      fr(X1 - 0.30, X1, 0, H2, Z0, Z1, mWall, true);                    // 东端墙（两层）
+      fr(X0, X1, 0, H2, Z0, Z0 + 0.30, mWall, true);                    // 北外墙（两层）
+      fr(X0, X0 + 0.30, H1, H2, Z0, Z1, mWall, true);                   // 西端墙二层段
+      // 东端墙外侧：青绿墙裙 + 珊瑚腰线 + 落水管
+      vs(X1, X1 + 0.025, 0.02, 1.02, Z0, Z1, mTeal);
+      vs(X1, X1 + 0.03, H1 - 0.10, H1 + 0.02, Z0, Z1, mCoral);
+      addCyl(X1 + 0.06, (0 + H2) / 2, Z1 - 0.18, 0.05, H2, mDark, true);
+      addCyl(X0 - 0.06, (0 + H1) / 2, SZ1 - 0.25, 0.05, H1, mDark, true);
+
+      /* ---------- 客房正面：墙裙 / 门套 / 门扇 / 门牌 / 窗 / 壁灯 ---------- */
+      function roomFront(r, y0, dc, label, idx) {
+        const x0 = r[0], x1 = r[1];
+        // 青绿墙裙（门洞两侧，贴墙面 2.5cm）+ 白色压条
+        vs(x0, dc - 0.60, y0 + 0.02, y0 + 1.02, -11.80, -11.775, mTeal);
+        vs(dc + 0.60, x1, y0 + 0.02, y0 + 1.02, -11.80, -11.775, mTeal);
+        vs(x0, dc - 0.60, y0 + 1.00, y0 + 1.045, -11.80, -11.76, mTrim);
+        vs(dc + 0.60, x1, y0 + 1.00, y0 + 1.045, -11.80, -11.76, mTrim);
+        // 门套（白色木线）
+        vs(dc - 0.69, dc - 0.60, y0, y0 + 2.18, -11.80, -11.735, mTrim);
+        vs(dc + 0.60, dc + 0.69, y0, y0 + 2.18, -11.80, -11.735, mTrim);
+        vs(dc - 0.69, dc + 0.69, y0 + 2.10, y0 + 2.20, -11.80, -11.735, mTrim);
+        // 门扇：内开 90°，沿门洞东侧往里立着（不再横躺进房间里）
+        vs(dc + 0.54, dc + 0.60, y0 + 0.02, y0 + 2.06, -13.00, -12.10, mDoor);
+        vs(dc + 0.532, dc + 0.548, y0 + 0.42, y0 + 0.94, -12.82, -12.28, mDoorPanel);
+        vs(dc + 0.592, dc + 0.608, y0 + 0.42, y0 + 0.94, -12.82, -12.28, mDoorPanel);
+        vs(dc + 0.592, dc + 0.608, y0 + 1.20, y0 + 1.80, -12.82, -12.28, mDoorPanel);
+        vs(dc + 0.50, dc + 0.545, y0 + 0.98, y0 + 1.08, -12.96, -12.82, mSteel);   // 门把手
+        // 门牌（门东侧的墙上，1.6m 高）
+        vs(dc + 0.66, dc + 0.895, y0 + 1.62, y0 + 1.725, -11.80, -11.788, plateMat(label));
+        // 窗：白色窗套 + 十字窗棂 + 窗台（亮灯/熄灯交替）
+        const wx0 = x0 + 0.34, wx1 = x0 + 1.58;
+        vs(x0 + 0.27, x0 + 1.65, y0 + 0.99, y0 + 2.21, -11.80, -11.75, mTrim);
+        vs(wx0, wx1, y0 + 1.06, y0 + 2.14, -11.75, -11.73, (idx % 3 === 1) ? mGlassDark : mGlassLit);
+        vs((wx0 + wx1) / 2 - 0.025, (wx0 + wx1) / 2 + 0.025, y0 + 1.06, y0 + 2.14, -11.73, -11.705, mTrim);
+        vs(wx0, wx1, y0 + 1.575, y0 + 1.625, -11.73, -11.705, mTrim);
+        vs(x0 + 0.23, x0 + 1.69, y0 + 0.93, y0 + 0.99, -11.80, -11.70, mTrim);
+        // 壁灯：深色背板 + 暖光灯罩
+        vs(dc - 0.88, dc - 0.62, y0 + 2.24, y0 + 2.58, -11.80, -11.77, mDark);
+        vs(dc - 0.85, dc - 0.65, y0 + 2.30, y0 + 2.52, -11.77, -11.62, mWarm);
+      }
+      /* ---------- 一层：7 间客房门 + 前墙 ---------- */
+      for (let i = 0; i < ROOM_X.length; i++) {
+        const r = ROOM_X[i], dc = r[1] - 0.90;   // 门洞贴房间东侧通道，避开贴西墙的床
+        wallDx(r[0], r[1], 0, H1, -12.10, -11.80, dc - 0.60, dc + 0.60, 2.10, mWallIn, false);
+        roomFront(r, 0, dc, '1' + (i + 1), i);
+      }
+      /* 房间之间 0.2m 的墙头（原来前墙在这几处是断开的，留了一条从地到顶的竖缝） */
+      for (let i = 1; i < ROOM_X.length; i++) {
+        fr(ROOM_X[i - 1][1], ROOM_X[i][0], 0, H1, -12.10, -11.80, mWallIn, false);
+      }
+      /* ---------- 一层：房间隔墙（6 道） ---------- */
+      for (let i = 1; i < ROOM_X.length; i++) {
+        const xa = ROOM_X[i - 1][1], xb = ROOM_X[i][0];
+        if (i === 3) {   // 103 ↔ 104 打通 1.2m 洞（位置贴着前墙一侧，正好在床尾与电视柜之间）
+          fr(xa, xb, 0, H1, Z0 + 0.30, -13.80, mWallIn, false);
+          fr(xa, xb, 0, H1, -12.60, -12.10, mWallIn, false);
+          fr(xa, xb, 2.10, H1, -13.80, -12.60, mWallIn, false);
+        } else {
+          fr(xa, xb, 0, H1, Z0 + 0.30, -12.10, mWallIn, false);
+        }
+      }
+      /* ---------- 客房地面：铺地毯（不然房间地板就是室外沥青） ---------- */
+      vs(X0 + 0.30, X1 - 0.30, 0.001, 0.026, Z0 + 0.30, -12.10, mCarpet);
+      vs(X0 + 0.30, X1 - 0.30, H1 + 0.001, H1 + 0.026, Z0 + 0.30, -12.10, mCarpet);
+
+      /* ---------- 楼板 / 屋顶 / 吊顶 / 檐口 ---------- */
+      fr(X0, X1, H1 - SLAB, H1, Z0, Z1, mSlab, true);                   // 长翼二层地板（= 一层天花）
+      fr(X0, SX1, H1 - SLAB, H1, Z1, SZ1, mSlab, true);                 // 短翼屋顶（= 日光浴平台）
+      fr(X0, X1, H2, H2 + 0.28, Z0, Z1, mRoof, true);                   // 长翼屋面板
+      fr(X0, X1, H2 - 0.40, H2, Z0, Z0 + 0.30, mWall, true);            // 二层北墙压顶
+      vs(X0, X1, H1 + 0.001, H1 + 0.024, Z1 - 1.80, Z1, mDeckF);        // 二层外廊地砖
+      vs(X0 + 0.15, SX1 - 0.15, H1 + 0.001, H1 + 0.024, Z1, SZ1 - 0.15, mDeckF);  // 日光浴平台地砖
+      vs(X0 + 0.30, X1 - 0.30, H1 - SLAB - 0.02, H1 - SLAB, Z0 + 0.30, -12.10, mSoffit);  // 一层客房吊顶
+      vs(X0, X1, H1 - SLAB - 0.02, H1 - SLAB, -11.80, -10.00, mSoffit); // 一层外廊吊顶
+      vs(X0, X1, H2 - 0.02, H2, -11.80, -10.00, mSoffit);               // 二层外廊吊顶
+      vs(X0 + 0.30, X1 - 0.30, H2 - 0.02, H2, Z0 + 0.30, -12.10, mSoffit);  // 二层客房吊顶
+      vs(-11.50, SX1, H1 - SLAB - 0.02, H1 - SLAB, -10.00, SZ1, mSoffit);   // 短翼外廊吊顶
+      vs(X0 - 0.02, X1 + 0.02, H1 - SLAB - 0.02, H1, -10.03, -9.97, mCoral);        // 二层阳台板边珊瑚腰带
+      vs(X0 - 0.05, X1 + 0.05, H1 - SLAB - 0.07, H1 - SLAB - 0.02, -10.06, -9.96, mTrim);
+      vs(X0 - 0.06, X1 + 0.06, H2 - 0.10, H2 + 0.31, -10.06, -9.96, mCoral);        // 屋顶檐口
+      vs(X0 - 0.06, X1 + 0.06, H2 - 0.16, H2 - 0.10, -10.05, -9.97, mTrim);
+      vs(X1 - 0.02, X1 + 0.07, H2 - 0.10, H2 + 0.31, Z0 - 0.06, -9.96, mCoral);
+      vs(X0 - 0.07, X0 + 0.02, H2 - 0.10, H2 + 0.31, Z0 - 0.06, -9.96, mCoral);
+      vs(X0 - 0.02, X1 + 0.02, H2 - 0.10, H2 + 0.31, Z0 - 0.07, Z0 + 0.02, mCoral);
+
+      /* ---------- 二层：客房前墙 + 隔墙 + 门窗 ---------- */
+      for (let i = 0; i < ROOM_X.length; i++) {
+        const r = ROOM_X[i], dc = i === 4 ? r[0] + 0.90 : r[1] - 0.90;
+        wallDx(r[0], r[1], H1, H2, -12.10, -11.80, dc - 0.60, dc + 0.60, 2.10, mWall, false);
+        roomFront(r, H1, dc, '2' + (i + 1), i);
+      }
+      for (let i = 1; i < ROOM_X.length; i++) {
+        fr(ROOM_X[i - 1][1], ROOM_X[i][0], H1, H2, -12.10, -11.80, mWall, false);
+      }
+      for (let i = 1; i < ROOM_X.length; i++) {
+        const xa = ROOM_X[i - 1][1], xb = ROOM_X[i][0];
+        if (i === 4) {   // 204 ↔ 205 打通（同位置）
+          fr(xa, xb, H1, H2, Z0 + 0.30, -13.80, mWallIn, false);
+          fr(xa, xb, H1, H2, -12.60, -12.10, mWallIn, false);
+          fr(xa, xb, H1 + 2.10, H2, -13.80, -12.60, mWallIn, false);
+        } else {
+          fr(xa, xb, H1, H2, Z0 + 0.30, -12.10, mWallIn, false);
+        }
+      }
+
+      /* ---------- 客房吸顶灯（补光，不然夜里屋里全黑） ---------- */
+      for (let i = 0; i < ROOM_X.length; i++) {
+        const r = ROOM_X[i], mx = (r[0] + r[1]) / 2;
+        vs(mx - 0.46, mx + 0.46, H1 - SLAB - 0.05, H1 - SLAB, -14.30, -13.30, mTrim);
+        vs(mx - 0.40, mx + 0.40, H1 - SLAB - 0.075, H1 - SLAB - 0.05, -14.24, -13.36, mWarm);
+        if (i < 6) {
+          vs(mx - 0.46, mx + 0.46, H2 - 0.05, H2, -14.30, -13.30, mTrim);
+          vs(mx - 0.40, mx + 0.40, H2 - 0.075, H2 - 0.05, -14.24, -13.36, mWarm);
+        }
+      }
+
+      /* ---------- 客房家具（一层 / 二层同款） ---------- */
+      function roomFit(r, y0, cabWest, bedEast, noCab) {
+        const x0 = r[0], x1 = r[1];
+        // 床：默认贴西侧北墙；bedEast 的房间（打通洞的西侧那间）把床搬到东侧，给洞口留 1.7m 通道
+        const bx0 = bedEast ? x1 - 1.60 : x0 + 0.24, bx1 = bedEast ? x1 - 0.24 : x0 + 1.60;
+        vs(bx0 - 0.03, bx1 + 0.03, y0 + 0.26, y0 + 1.06, -15.90, -15.84, mWood);          // 床头板
+        fr(bx0, bx1, y0, y0 + 0.30, -15.85, -13.85, mWood, false);                        // 床架
+        fr(bx0 + 0.04, bx1 - 0.04, y0 + 0.30, y0 + 0.52, -15.82, -13.88, mSheet, false);  // 床垫
+        fr(bx0 + 0.30, bx1 - 0.30, y0 + 0.52, y0 + 0.62, -15.78, -15.50, mPillow, false); // 枕头
+        vs(bx0 + 0.05, bx1 - 0.05, y0 + 0.52, y0 + 0.545, -14.95, -13.92, mBlanket);      // 床尾搭毯
+        vs(bx0 + 0.14, bx1 - 0.14, y0 + 0.545, y0 + 0.565, -14.30, -14.00, mPillow);      // 搭毯折边
+        const nx0 = bedEast ? bx0 - 0.58 : bx1 + 0.06, nx1 = bedEast ? bx0 - 0.06 : bx1 + 0.58;
+        fr(nx0, nx1, y0, y0 + 0.52, -15.88, -15.30, mWood, false);                        // 床头柜
+        vs(nx0 + 0.10, nx0 + 0.42, y0 + 0.52, y0 + 0.84, -15.78, -15.46, mWarm);          // 台灯罩
+        // 电视柜贴隔墙（不摆门正中）。flip 的房间是"打通洞"那一侧，柜子搬到西墙，
+        // 否则 1.2m 宽的隔墙洞一出来就被柜子堵死
+        const cxA = cabWest ? x0 + 0.14 : x1 - 0.54, cxB = cabWest ? x0 + 0.56 : x1 - 0.12;
+        const czA = -13.80;                                                                // 从床尾之后开始，避开床
+        // 104 是连通房，洞口就在它西侧，不放电视柜，免得把洞堵死
+        if (!noCab) {
+          fr(cxA, cxB, y0, y0 + 0.46, czA, -12.60, mWood, false);                          // 电视柜
+          vs(cxA, cxB, y0 + 0.46, y0 + 0.50, czA - 0.01, -12.59, mDark);                   // 柜面
+          // 电视挂在柜子正上方的墙上（同一面墙，不再跑去前墙）
+          vs(cxA - 0.02, cxA + 0.06, y0 + 1.02, y0 + 1.70, czA + 0.12, -12.72, mTV);
+          vs(cxA + 0.06, cxA + 0.09, y0 + 1.08, y0 + 1.64, czA + 0.18, -12.78, mTVGlass);
+        }
+        // 北墙挂画（木框 + 亮色画面）
+        vs(x0 + 2.02, x0 + 3.08, y0 + 1.38, y0 + 2.14, -15.90, -15.862, mWood);
+        vs(x0 + 2.09, x0 + 3.01, y0 + 1.45, y0 + 2.07, -15.862, -15.845, mGlassLit);
+      }
+      // 一楼洞在 103|104 之间：104 不放电视柜（洞口就在它西墙），洞口留 1.7m 通道
+      // 电视柜一律靠西墙（门洞在东侧，避免挡门口）；205 例外：床和柜都在东侧，西侧留给打通洞
+      for (let i = 0; i < ROOM_X.length; i++) roomFit(ROOM_X[i], 0, true, false, i === 3);
+      for (let i = 0; i < 6; i++) roomFit(ROOM_X[i], H1, i !== 4, i === 4);
+
+      /* ---------- 二层东端：梯厅 · 布草 ---------- */
+      (function () {
+        const r = ROOM_X[6];
+        fr(r[0] + 0.40, r[0] + 1.60, H1, H1 + 0.95, -15.70, -14.60, mSteel, false);   // 布草车
+        fr(r[0] + 0.46, r[0] + 1.54, H1 + 0.95, H1 + 1.18, -15.64, -14.66, mSheet, false);
+        fr(r[0] + 0.30, r[0] + 1.10, H1, H1 + 0.85, -13.40, -12.60, mDark, false);    // 工具柜（贴西墙，原来堵在门口进不去）
+        vs(r[0] + 0.34, r[0] + 1.06, H1 + 0.85, H1 + 0.89, -13.44, -12.56, mSteel);
+        vs(r[0] + 0.30, r[1] - 0.20, H1 + 2.30, H1 + 2.38, -15.94, -15.86, mNeonB);   // 走廊灯
+      })();
+
+      /* ---------- 栏杆：踢脚矮沿 + 立柱 + 扶手（碰撞沿用原来的整段矮墙） ---------- */
+      const RAIL_Z0 = Z1 - 0.20, RAIL_Z1 = Z1;
+      function railRun(x0, x1, y0) {
+        if (x1 - x0 < 0.05) return;
+        colBox(x0, y0, RAIL_Z0, x1, y0 + 0.95, RAIL_Z1, false);
+        vs(x0, x1, y0, y0 + 0.10, RAIL_Z0, RAIL_Z1 - 0.04, mTeal);                    // 矮沿
+        const n = Math.max(2, Math.round((x1 - x0) / 0.34));
+        for (let i = 0; i <= n; i++) {
+          const x = x0 + (x1 - x0) * i / n;
+          vs(x - 0.025, x + 0.025, y0 + 0.10, y0 + 0.90, RAIL_Z0 + 0.055, RAIL_Z0 + 0.115, mSteel);
+        }
+        vs(x0, x1, y0 + 0.90, y0 + 0.97, RAIL_Z0 + 0.02, RAIL_Z0 + 0.15, mTrim);     // 扶手
+        vs(x0, x1, y0 + 0.48, y0 + 0.52, RAIL_Z0 + 0.06, RAIL_Z0 + 0.11, mSteel);    // 中横杆
+      }
+      // 断口位置避开外廊柱：一层西段整段 → 短翼外廊处开口 → 两处可跳下庭院的断口 → 东段
+      railRun(X0, -11.60, 0);
+      railRun(-10.20, -8.00, 0);
+      railRun(-6.40, 2.60, 0);
+      railRun(4.20, 6.80, 0);
+      // 二层：西段整段开口（直接走通日光浴平台），其余同上
+      railRun(-10.20, -8.00, H1);
+      railRun(-6.40, 2.60, H1);
+      railRun(4.20, 6.80, H1);
+      // 短翼外廊栏杆（沿 z 向；与原来一样纯装饰、不带碰撞）
+      function railRunZ(z0, z1) {
+        if (z1 - z0 < 0.05) return;
+        vs(SX1 - 0.02, SX1 + 0.10, 0, 0.10, z0, z1, mTeal);
+        const n = Math.max(2, Math.round((z1 - z0) / 0.34));
+        for (let i = 0; i <= n; i++) {
+          const z = z0 + (z1 - z0) * i / n;
+          vs(SX1 + 0.03, SX1 + 0.08, 0.10, 0.90, z - 0.025, z + 0.025, mSteel);
+        }
+        vs(SX1 - 0.01, SX1 + 0.12, 0.90, 0.97, z0, z1, mTrim);
+      }
+      railRunZ(Z1, -0.40);
+      railRunZ(0.80, SZ1);
+
+      /* ---------- 短翼：功能间墙 / 门 / 隔墙 / 南墙 ---------- */
+      function swFront(s, cz0, idx) {
+        const label = ['前台', '洗衣房', '制冰', '布草'][idx];
+        vs(-11.50, -11.475, 0.02, 1.02, s[0], cz0 - 0.60, mTeal);              // 墙裙
+        vs(-11.50, -11.475, 0.02, 1.02, cz0 + 0.60, s[1], mTeal);
+        vs(-11.50, -11.46, 1.00, 1.045, s[0], cz0 - 0.60, mTrim);
+        vs(-11.50, -11.46, 1.00, 1.045, cz0 + 0.60, s[1], mTrim);
+        vs(-11.50, -11.435, 0, 2.18, cz0 - 0.69, cz0 - 0.60, mTrim);           // 门套
+        vs(-11.50, -11.435, 0, 2.18, cz0 + 0.60, cz0 + 0.69, mTrim);
+        vs(-11.50, -11.435, 2.10, 2.20, cz0 - 0.69, cz0 + 0.69, mTrim);
+        // 门扇：内开 90°，立在门洞东侧（往房间里）
+        vs(-12.70, -11.80, 0.02, 2.06, cz0 + 0.54, cz0 + 0.60, mDoor);
+        vs(-12.52, -11.98, 0.42, 0.94, cz0 + 0.592, cz0 + 0.608, mDoorPanel);
+        vs(-12.52, -11.98, 1.20, 1.80, cz0 + 0.532, cz0 + 0.548, mDoorPanel);
+        vs(-12.62, -12.52, 0.98, 1.08, cz0 + 0.49, cz0 + 0.54, mSteel);        // 把手
+        vs(-11.50, -11.47, 2.26, 2.46, cz0 - 0.20, cz0 + 0.20, plateMat(label));  // 功能间门牌
+        // 窗
+        const wz0 = s[0] + 0.28, wz1 = cz0 - 0.58;
+        vs(-11.50, -11.45, 0.99, 2.21, s[0] + 0.21, cz0 - 0.51, mTrim);
+        vs(-11.45, -11.43, 1.06, 2.14, wz0 + 0.04, wz1, (idx === 1) ? mGlassDark : mGlassLit);
+        vs(-11.43, -11.405, 1.06, 2.14, (wz0 + wz1) / 2 - 0.025, (wz0 + wz1) / 2 + 0.025, mTrim);
+        vs(-11.43, -11.405, 1.575, 1.625, wz0 + 0.04, wz1, mTrim);
+        vs(-11.50, -11.40, 0.93, 0.99, s[0] + 0.17, cz0 - 0.47, mTrim);
+        // 壁灯
+        vs(-11.50, -11.47, 2.24, 2.58, cz0 + 0.72, cz0 + 0.98, mDark);
+        vs(-11.47, -11.32, 2.30, 2.52, cz0 + 0.75, cz0 + 0.95, mWarm);
+      }
+      for (let i = 0; i < SW_Z.length; i++) {
+        const s = SW_Z[i], cz0 = (s[0] + s[1]) / 2;
+        wallDz(s[0], s[1], 0, H1, -11.80, -11.50, cz0 - 0.60, cz0 + 0.60, 2.10, mWallIn, false);
+        swFront(s, cz0, i);
+      }
+      fr(-11.80, -11.50, 0, H1, Z1, SW_Z[0][0], mWallIn, false);           // 北端 0.2m 墙头
+      for (let i = 1; i < SW_Z.length; i++) {
+        const za = SW_Z[i - 1][1], zb = SW_Z[i][0];
+        fr(X0 + 0.30, -11.80, 0, H1, za, zb, mWallIn, false);             // 隔墙
+        fr(-11.80, -11.50, 0, H1, za, zb, mWallIn, false);                // 前墙端头（补竖缝）
+      }
+      fr(X0, SX1, 0, H1, 5.80, SZ1, mWall, true);                       // 短翼南墙
+      fr(SX1 - 0.20, SX1, 0, H1, Z1, 5.80, mWall, true);                // 短翼东墙（外廊柱线）
+      vs(SX1, SX1 + 0.025, 0.02, 1.02, Z1, 5.70, mTeal);                // 短翼东墙墙裙
+      vs(SX1 - 0.02, SX1 + 0.04, H1 - 0.10, H1 + 0.10, Z1 - 0.04, SZ1 + 0.04, mCoral);  // 短翼檐口
+
+      /* ---------- 前台：柜台 + 后墙钥匙格 + 灯箱 ---------- */
+      (function () {
+        const s = SW_Z[0], cz = (s[0] + s[1]) / 2;
+        fr(-15.10, -13.30, 0, 1.10, cz - 0.35, cz + 0.35, mWood, false);         // 柜台
+        vs(-15.05, -13.35, 0.10, 0.98, cz + 0.35, cz + 0.375, mTeal);            // 柜台正面青绿拼板
+        fr(-15.20, -13.20, 1.10, 1.18, cz - 0.45, cz + 0.45, mDark, false);      // 台面
+        vs(-15.16, -13.24, 1.10, 1.13, cz - 0.49, cz - 0.45, mTrim);             // 台面前白边
+        vs(-14.75, -14.25, 1.20, 1.44, cz - 0.24, cz + 0.24, mWarm);             // 台灯
+        vs(-14.72, -14.28, 1.18, 1.21, cz - 0.27, cz + 0.27, mSteel);
+        fr(X0 + 0.30, X0 + 0.46, 0, 1.9, s[0] + 0.40, s[0] + 3.30, mDark, false);// 后墙钥匙格
+        for (let i = 0; i < 6; i++)
+          vs(X0 + 0.46, X0 + 0.50, 1.20 + (i % 3) * 0.20, 1.26 + (i % 3) * 0.20,
+            s[0] + 0.55 + Math.floor(i / 3) * 0.60, s[0] + 1.05 + Math.floor(i / 3) * 0.60, mSteel);
+        vs(-11.80, -11.74, 2.22, 2.40, cz - 0.55, cz + 0.55, plateMat('接待'));   // 室内指示牌
+        vs(-11.80, -11.77, 2.44, 2.50, cz - 0.55, cz + 0.55, mNeonB);            // 细霓虹条
+      })();
+      /* 洗衣房 / 制冰售货 / 布草库 */
+      (function () {
+        const a = SW_Z[1], az = (a[0] + a[1]) / 2;
+        // 两台滚筒洗衣机：箱体 + 圆形舱门
+        [[az - 1.35, az - 0.55], [az + 0.55, az + 1.35]].forEach(function (zz) {
+          fr(-15.40, -14.10, 0, 1.02, zz[0], zz[1], mSheet, false);
+          const zc = (zz[0] + zz[1]) / 2;
+          addCyl(-14.09, 0.52, zc, 0.26, 0.05, mDark, true, true);
+          addCyl(-14.07, 0.52, zc, 0.19, 0.05, mGlassLit, true, true);
+          vs(-15.36, -14.14, 1.02, 1.06, zz[0] + 0.02, zz[1] - 0.02, mSteel);
+        });
+        const b = SW_Z[2], bz = (b[0] + b[1]) / 2;
+        fr(X0 + 0.34, X0 + 1.10, 0, 1.75, bz - 0.90, bz - 0.20, mDark, false);    // 售货机
+        vs(X0 + 1.10, X0 + 1.14, 0.45, 1.60, bz - 0.86, bz - 0.24, mNeonB);
+        vs(X0 + 1.14, X0 + 1.16, 1.15, 1.45, bz - 0.55, bz - 0.30, mSteel);
+        fr(X0 + 1.40, X0 + 2.00, 0, 0.95, bz + 0.30, bz + 0.85, mSteel, false);   // 制冰机
+        fr(X0 + 1.36, X0 + 2.04, 0.95, 1.02, bz + 0.26, bz + 0.89, mDark, false);
+        const c = SW_Z[3], cz2 = (c[0] + c[1]) / 2;
+        fr(-15.20, -13.80, 0, 1.05, cz2 - 0.70, cz2 + 0.60, mWood, false);        // 布草架
+        fr(-15.26, -13.74, 1.05, 1.12, cz2 - 0.76, cz2 + 0.66, mDark, false);
+        for (let i = 0; i < 3; i++)
+          vs(-15.10, -13.90, 0.16 + i * 0.30, 0.40 + i * 0.30, cz2 - 0.62 + i * 0.05, cz2 + 0.44 + i * 0.05, mSheet);
+      })();
+
+      /* ---------- 泳池（8×5，0.75m 花砖矮壁挡人不挡弹） ---------- */
+      const PX0 = -3.5, PX1 = 4.5, PZ0 = -4.3, PZ1 = 0.7, PW = 0.32, PH = 0.75;
+      // 池壁：一圈 0.32 厚 / 0.75 高的马赛克矮壁。0.75 > STEPH(0.34) 所以跨不上去，只能绕池；
+      // 顶面在 0.75，子弹（1.2m 视线高）从上面飞过，天然"挡人不挡弹"。
+      fr(PX0 - PW, PX0, 0, PH, PZ0 - PW, PZ1 + PW, mPoolRim, false);
+      fr(PX1, PX1 + PW, 0, PH, PZ0 - PW, PZ1 + PW, mPoolRim, false);
+      fr(PX0, PX1, 0, PH, PZ0 - PW, PZ0, mPoolRim, false);
+      fr(PX0, PX1, 0, PH, PZ1, PZ1 + PW, mPoolRim, false);
+      // 满池水（水体 0~0.68 马赛克 + 表面半透明水膜 0.705）
+      fr(PX0 + 0.01, PX1 - 0.01, 0.00, 0.68, PZ0 + 0.01, PZ1 - 0.01, mPool, false);
+      vs(PX0 + 0.02, PX1 - 0.02, 0.68, 0.705, PZ0 + 0.02, PZ1 - 0.02, mPoolTop);
+      // 池壁压顶（浅色石材封边）
+      vs(PX0 - PW - 0.04, PX0 + 0.04, PH, PH + 0.07, PZ0 - PW - 0.04, PZ1 + PW + 0.04, mPoolCap);
+      vs(PX1 - 0.04, PX1 + PW + 0.04, PH, PH + 0.07, PZ0 - PW - 0.04, PZ1 + PW + 0.04, mPoolCap);
+      vs(PX0 - PW - 0.04, PX1 + PW + 0.04, PH, PH + 0.07, PZ0 - PW - 0.04, PZ0 + 0.04, mPoolCap);
+      vs(PX0 - PW - 0.04, PX1 + PW + 0.04, PH, PH + 0.07, PZ1 - 0.04, PZ1 + PW + 0.04, mPoolCap);
+      // 不锈钢扶梯（北侧）
+      addCyl(PX0 + 0.95, 0.58, PZ0 - 0.10, 0.03, 1.16, mSteel, true);
+      addCyl(PX0 + 0.95, 0.58, PZ0 - 0.52, 0.03, 1.16, mSteel, true);
+      addCyl(PX0 + 0.95, 1.16, PZ0 - 0.31, 0.03, 0.42, mSteel, true, true);
+      // 四角灯柱 + 池边躺椅
+      [[PX0 - 0.95, PZ0 - 0.95], [PX1 + 0.95, PZ0 - 0.95], [PX0 - 0.95, PZ1 + 0.95], [PX1 + 0.95, PZ1 + 0.95]]
+        .forEach(function (p) {
+          vs(p[0] - 0.05, p[0] + 0.05, 0, 1.28, p[1] - 0.05, p[1] + 0.05, mDark);
+          vs(p[0] - 0.13, p[0] + 0.13, 1.26, 1.32, p[1] - 0.13, p[1] + 0.13, mDark);
+          vs(p[0] - 0.10, p[0] + 0.10, 1.32, 1.46, p[1] - 0.10, p[1] + 0.10, mWarm);
+        });
+      // 躺椅：木框 + 白垫 + 斜靠背（y0 传所在楼层高度）
+      function lounger(x0, z0, y0) {
+        y0 = y0 || 0;
+        fr(x0, x0 + 0.62, y0 + 0.30, y0 + 0.40, z0, z0 + 1.70, mWood, false);
+        vs(x0 + 0.02, x0 + 0.60, y0 + 0.40, y0 + 0.455, z0 + 0.02, z0 + 1.68, mSheet);
+        vs(x0 + 0.02, x0 + 0.60, y0 + 0.32, y0 + 0.40, z0 - 0.32, z0 + 0.02, mWood);
+        vs(x0 + 0.02, x0 + 0.60, y0 + 0.40, y0 + 0.95, z0 - 0.32, z0 - 0.26, mSheet);
+        vs(x0 + 0.20, x0 + 0.42, y0 + 0.455, y0 + 0.48, z0 + 0.30, z0 + 0.50, mBlanket);  // 毛巾
+        [[0.02, 0.05], [0.55, 0.05], [0.02, 1.62], [0.55, 1.62]].forEach(function (o) {
+          vs(x0 + o[0] - 0.03, x0 + o[0] + 0.03, y0, y0 + 0.30, z0 + o[1] - 0.03, z0 + o[1] + 0.03, mSteel);
+        });
+      }
+      lounger(-1.9, -8.4, 0); lounger(-0.9, -8.4, 0); lounger(0.1, -8.4, 0);
+
+      /* ---------- 池畔吧台（2.6m 顶棚，可蹲守） ---------- */
+      (function () {
+        const bx0 = -8.6, bx1 = -5.7, bz0 = -8.8, bz1 = -6.6;
+        fr(bx0, bx1, 0, 1.05, bz0, bz0 + 0.55, mWood, false);           // 吧台
+        vs(bx0 + 0.04, bx1 - 0.04, 0.10, 0.98, bz0 + 0.55, bz0 + 0.575, mTeal);   // 正面青绿拼板
+        vs(bx0 + 0.04, bx1 - 0.04, 0.98, 1.03, bz0 + 0.55, bz0 + 0.60, mTrim);
+        fr(bx0 - 0.12, bx1 + 0.12, 1.05, 1.14, bz0 - 0.12, bz0 + 0.67, mDark, false);   // 吧台台面
+        vs(bx0 - 0.12, bx1 + 0.12, 1.14, 1.165, bz0 + 0.60, bz0 + 0.67, mTrim);
+        [[bx0, bz1], [bx1 - 0.22, bz1], [bx0, bz0], [bx1 - 0.22, bz0]].forEach(function (p) {
+          fr(p[0], p[0] + 0.22, 0, 2.60, p[1], p[1] + 0.22, mTrim, false);     // 白柱
+          vs(p[0] - 0.02, p[0] + 0.24, 0, 0.30, p[1] - 0.02, p[1] + 0.24, mTeal);  // 柱脚
+        });
+        fr(bx0 - 0.20, bx1 + 0.20, 2.60, 2.74, bz0 - 0.20, bz1 + 0.20, mAwning, false);  // 条纹遮阳篷
+        vs(bx0 - 0.20, bx1 + 0.20, 2.42, 2.62, bz1 + 0.14, bz1 + 0.20, mAwning);         // 前沿垂帘
+        vs(bx0 - 0.20, bx1 + 0.20, 2.39, 2.43, bz1 + 0.12, bz1 + 0.21, mTrim);           // 垂帘白边
+        vs(bx0 + 0.40, bx1 - 0.40, 2.44, 2.48, bz1 - 0.10, bz1 - 0.04, mNeonP);          // 一根细霓虹灯管
+        vs((bx0 + bx1) / 2 - 0.48, (bx0 + bx1) / 2 + 0.48, 2.70, 2.96, bz1 + 0.15, bz1 + 0.21, mBarSign);  // "BAR" 小招牌
+        fr(bx1 - 0.70, bx1 - 0.10, 0, 1.60, bz1 - 0.60, bz1 - 0.10, mDark, false); // 冰柜
+        vs(bx1 - 0.70, bx1 - 0.66, 0.55, 1.45, bz1 - 0.55, bz1 - 0.15, mSteel);    // 冰柜门把手/边
+        vs(bx1 - 0.66, bx1 - 0.64, 0.70, 1.30, bz1 - 0.50, bz1 - 0.20, mNeonB);    // 冰柜灯
+        // 吧台上的酒瓶（小支、深浅不一）
+        for (let i = 0; i < 5; i++) {
+          const bxx = bx0 + 0.34 + i * 0.50;
+          vs(bxx, bxx + 0.07, 1.14, 1.40 + (i % 2) * 0.06, bz0 + 0.18, bz0 + 0.25, (i % 2) ? mGlassLit : mGlassDark);
+        }
+        // 三张高脚圆凳（吧台外侧）
+        [-8.05, -7.15, -6.25].forEach(function (sx) {
+          addCyl(sx, 0.02, bz0 + 0.95, 0.16, 0.04, mDark, true);
+          addCyl(sx, 0.32, bz0 + 0.95, 0.035, 0.60, mSteel, true);
+          addCyl(sx, 0.64, bz0 + 0.95, 0.17, 0.07, mCoral, true);
+        });
+      })();
+
+      /* ---------- 设备间（泳池西南，2.5m）：门开在南墙（西侧是楼梯 B 侧面、东侧停着车 C，只有南面是敞开的） ---------- */
+      (function () {
+        const sx0 = -8.0, sx1 = -5.4, sz0 = 2.0, sz1 = 4.8;
+        fr(sx0, sx1, 0, 2.50, sz0, sz0 + 0.25, mConc, true);            // 北墙
+        fr(sx0, sx0 + 0.25, 0, 2.50, sz0, sz1, mConc, true);            // 西墙
+        fr(sx1 - 0.25, sx1, 0, 2.50, sz0, sz1, mConc, true);            // 东墙
+        // 南墙留门洞（x -7.65~-6.35，宽 1.3）
+        fr(sx0, sx0 + 0.35, 0, 2.50, sz1 - 0.25, sz1, mConc, true);
+        fr(sx0 + 1.65, sx1, 0, 2.50, sz1 - 0.25, sz1, mConc, true);
+        fr(sx0 + 0.35, sx0 + 1.65, 2.10, 2.50, sz1 - 0.25, sz1, mConc, false);
+        fr(sx0 - 0.12, sx1 + 0.12, 2.50, 2.62, sz0 - 0.12, sz1 + 0.12, mRoof, false);
+        vs(sx0 - 0.16, sx1 + 0.16, 2.62, 2.68, sz0 - 0.16, sz1 + 0.16, mTrim);     // 屋顶白檐
+        // 北墙百叶通风口
+        for (let k = 0; k < 4; k++)
+          vs(sx0 + 0.60, sx0 + 2.00, 1.56 + k * 0.10, 1.60 + k * 0.10, sz0 - 0.03, sz0, mDark);
+        // 门框（南墙）
+        vs(sx0 + 0.29, sx0 + 0.35, 0, 2.16, sz1 - 0.03, sz1 + 0.27, mTrim);
+        vs(sx0 + 1.65, sx0 + 1.71, 0, 2.16, sz1 - 0.03, sz1 + 0.27, mTrim);
+        vs(sx0 + 0.29, sx0 + 1.71, 2.10, 2.18, sz1 - 0.03, sz1 + 0.27, mTrim);
+        // 水泵（东北角，给南门口留出通道）+ 立管
+        fr(sx1 - 0.95, sx1 - 0.25, 0, 1.30, sz0 + 0.30, sz0 + 0.95, mSteel, false);
+        vs(sx1 - 0.91, sx1 - 0.29, 1.30, 1.36, sz0 + 0.34, sz0 + 0.91, mDark);
+        fr(sx1 - 0.62, sx1 - 0.58, 1.36, 2.10, sz0 + 0.60, sz0 + 0.64, mSteel, false);
+        addCyl(sx1 - 0.38, 1.55, sz0 + 0.40, 0.06, 2.90, mSteel, true);              // 竖管（东北角）
+        vs(sx1 - 0.44, sx1 - 0.36, 1.60, 2.10, sz0 + 0.40, sz1 - 0.40, mDark);       // 挂管
+        vs(sx1, sx1 + 0.03, 2.00, 2.20, sz0 + 0.95, sz0 + 1.55, plateMat('泵房'));   // 东墙外侧门牌
+      })();
+
+      /* ---------- 庭院车辆（4 台，1.5m 高掩体） ---------- */
+      function car(x0, z0, x1, z1, mat) {
+        const alongX = (x1 - x0) > (z1 - z0);            // 车长沿哪个轴
+        const L0 = alongX ? x0 : z0, L1 = alongX ? x1 : z1;   // 车长方向范围
+        const W0 = alongX ? z0 : x0, W1 = alongX ? z1 : x1;   // 车宽方向范围
+        // 局部（长, 宽, 高）→ 世界盒：col=true 带碰撞
+        function px(l0, l1, y0, y1, w0, w1, m, col) {
+          if (alongX) { if (col) fr(l0, l1, y0, y1, w0, w1, m, false); else vs(l0, l1, y0, y1, w0, w1, m); }
+          else { if (col) fr(w0, w1, y0, y1, l0, l1, m, false); else vs(w0, w1, y0, y1, l0, l1, m); }
+        }
+        // 斜向玻璃（挡风玻璃 / 后窗）：沿长轴从 (l0,y0) 斜到 (l1,y1)
+        function slant(l0, y0, l1, y1, w0, w1, thick, m) {
+          const dl = l1 - l0, dy = y1 - y0, len = Math.hypot(dl, dy) + 0.05;
+          let mesh;
+          if (alongX) {
+            mesh = new THREE.Mesh(new THREE.BoxGeometry(len, thick, Math.abs(w1 - w0)), m);
+            mesh.position.set((l0 + l1) / 2, (y0 + y1) / 2, (w0 + w1) / 2);
+            mesh.rotation.z = Math.atan2(dy, dl);
+          } else {
+            mesh = new THREE.Mesh(new THREE.BoxGeometry(Math.abs(w1 - w0), thick, len), m);
+            mesh.position.set((w0 + w1) / 2, (y0 + y1) / 2, (l0 + l1) / 2);
+            mesh.rotation.x = Math.atan2(-dy, dl);
+          }
+          worldGroup.add(mesh);
+          return mesh;
+        }
+        // 车身（下层，碰撞）
+        px(L0, L1, 0.30, 0.86, W0, W1, mat, true);
+        // 车头引擎盖 / 车尾行李箱的隆起
+        px(L0 + 0.04, L0 + 1.00, 0.86, 0.90, W0 + 0.12, W1 - 0.12, mat, false);
+        px(L1 - 0.86, L1 - 0.04, 0.86, 0.90, W0 + 0.12, W1 - 0.12, mat, false);
+        // 腰线（镀铬条）
+        px(L0 + 0.08, L1 - 0.08, 0.80, 0.84, W0 - 0.012, W0 + 0.01, mSteel, false);
+        px(L0 + 0.08, L1 - 0.08, 0.80, 0.84, W1 - 0.01, W1 + 0.012, mSteel, false);
+        // 车厢：窗带（碰撞，1.34 顶）+ 车顶
+        px(L0 + 0.98, L1 - 0.82, 0.86, 1.34, W0 + 0.12, W1 - 0.12, mCarGlass, true);
+        px(L0 + 1.16, L1 - 1.00, 1.34, 1.40, W0 + 0.17, W1 - 0.17, mat, false);
+        // 车顶边条
+        px(L0 + 1.16, L1 - 1.00, 1.40, 1.42, W0 + 0.30, W0 + 0.40, mSteel, false);
+        px(L0 + 1.16, L1 - 1.00, 1.40, 1.42, W1 - 0.40, W1 - 0.30, mSteel, false);
+        // 立柱（A/B/C 柱，车漆色）
+        [[L0 + 1.00, W0 + 0.12], [L0 + 1.00, W1 - 0.20], [L1 - 0.90, W0 + 0.12], [L1 - 0.90, W1 - 0.20]].forEach(function (p) {
+          px(p[0] - 0.03, p[0] + 0.07, 0.86, 1.34, p[1], p[1] + 0.08, mat, false);
+        });
+        const Lm = (L0 + L1) / 2;
+        px(Lm - 0.05, Lm + 0.05, 0.86, 1.34, W0 + 0.12, W0 + 0.20, mat, false);
+        px(Lm - 0.05, Lm + 0.05, 0.86, 1.34, W1 - 0.20, W1 - 0.12, mat, false);
+        // 挡风玻璃 / 后窗（斜面）
+        slant(L0 + 0.90, 0.87, L0 + 1.14, 1.33, W0 + 0.15, W1 - 0.15, 0.045, mCarGlass);
+        slant(L1 - 0.78, 1.33, L1 - 0.52, 0.87, W0 + 0.15, W1 - 0.15, 0.045, mCarGlass);
+        // 保险杠（前后镀铬）
+        px(L0 - 0.07, L0 + 0.02, 0.36, 0.50, W0 + 0.02, W1 - 0.02, mSteel, false);
+        px(L1 - 0.02, L1 + 0.07, 0.36, 0.50, W0 + 0.02, W1 - 0.02, mSteel, true);
+        // 进气格栅 / 车牌 / 大灯 / 尾灯
+        px(L0 - 0.02, L0 + 0.01, 0.54, 0.72, W0 + 0.46, W1 - 0.46, mDark, false);
+        px(L0 - 0.035, L0 - 0.015, 0.40, 0.53, (W0 + W1) / 2 - 0.22, (W0 + W1) / 2 + 0.22, mLine, false);
+        px(L1 + 0.015, L1 + 0.035, 0.40, 0.53, (W0 + W1) / 2 - 0.22, (W0 + W1) / 2 + 0.22, mLine, false);
+        px(L0 - 0.03, L0, 0.62, 0.78, W0 + 0.12, W0 + 0.40, mWarm, false);
+        px(L0 - 0.03, L0, 0.62, 0.78, W1 - 0.40, W1 - 0.12, mWarm, false);
+        px(L1, L1 + 0.03, 0.66, 0.78, W0 + 0.14, W0 + 0.42, mTail, false);
+        px(L1, L1 + 0.03, 0.66, 0.78, W1 - 0.42, W1 - 0.14, mTail, false);
+        // 车轮（轴沿车宽；只在车身外侧露出一点）
+        const wl = [L0 + 0.78, L1 - 0.78];
+        wl.forEach(function (lc) {
+          if (alongX) {
+            addCyl(lc, 0.33, W0 - 0.03, 0.33, 0.24, mDark, true, false);
+            addCyl(lc, 0.33, W1 + 0.03, 0.33, 0.24, mDark, true, false);
+            addCyl(lc, 0.33, W0 - 0.06, 0.16, 0.25, mSteel, true, false);
+            addCyl(lc, 0.33, W1 + 0.06, 0.16, 0.25, mSteel, true, false);
+          } else {
+            addCyl(W0 - 0.03, 0.33, lc, 0.33, 0.24, mDark, true, true);
+            addCyl(W1 + 0.03, 0.33, lc, 0.33, 0.24, mDark, true, true);
+            addCyl(W0 - 0.06, 0.33, lc, 0.16, 0.25, mSteel, true, true);
+            addCyl(W1 + 0.06, 0.33, lc, 0.16, 0.25, mSteel, true, true);
+          }
+        });
+      }
+      car(4.4, -9.0, 6.2, -4.6, mCarA);
+      car(5.6, -2.8, 7.4, 1.6, mCarB);
+      car(-5.4, 2.9, -1.0, 4.7, mCarC);
+      car(1.2, 2.9, 5.6, 4.7, mCarD);
+
+      /* ---------- 楼梯 A：庭院东侧 → 二层外廊（12 级） ---------- */
+      (function () {
+        const sx0 = 6.80, sx1 = 9.20, zLo = -4.45, zHi = -10.00, N = 12;
+        const d = (zHi - zLo) / N, h = H1 / N;
+        for (let i = 0; i < N; i++) {
+          fr(sx0, sx1, 0, (i + 1) * h, zLo + i * d, zLo + (i + 1) * d, mStep, true);
+          const ze = zLo + i * d;
+          vs(sx0 + 0.03, sx1 - 0.03, (i + 1) * h, (i + 1) * h + 0.012, ze - 0.07, ze - 0.005, mTrim);  // 防滑踏步条
+        }
+        // 西侧扶手：斜杆 + 立柱 + 梯梁
+        slopeZBar(sx0 + 0.06, 0.92, zLo, H1 + 0.92, zHi, 0.07, 0.07, mTrim);
+        for (let i = 0; i <= 3; i++) {
+          const t = i / 3, z = zLo + (zHi - zLo) * t, yb = t * H1;
+          vs(sx0 + 0.025, sx0 + 0.095, Math.max(0, yb - 0.06), yb + 0.96, z - 0.035, z + 0.035, mSteel);
+        }
+        slopeZBar(sx0 + 0.04, 0.06, zLo, H1 + 0.06, zHi, 0.05, 0.16, mTeal);   // 梯梁侧板
+      })();
+      /* ---------- 楼梯 B：短翼南侧 → 日光浴平台（12 级） ---------- */
+      (function () {
+        const bx0 = -10.00, bx1 = -8.40, zLo = 4.40, zHi = -1.60, N = 12;
+        const d = (zHi - zLo) / N, h = H1 / N;
+        for (let i = 0; i < N; i++) {
+          fr(bx0, bx1, 0, (i + 1) * h, zLo + i * d, zLo + (i + 1) * d, mStep, true);
+          const ze = zLo + i * d;
+          vs(bx0 + 0.03, bx1 - 0.03, (i + 1) * h, (i + 1) * h + 0.012, ze - 0.07, ze - 0.005, mTrim);
+        }
+        slopeZBar(bx1 - 0.06, 0.92, zLo, H1 + 0.92, zHi, 0.07, 0.07, mTrim);
+        for (let i = 0; i <= 3; i++) {
+          const t = i / 3, z = zLo + (zHi - zLo) * t, yb = t * H1;
+          vs(bx1 - 0.095, bx1 - 0.025, Math.max(0, yb - 0.06), yb + 0.96, z - 0.035, z + 0.035, mSteel);
+        }
+        slopeZBar(bx1 - 0.04, 0.06, zLo, H1 + 0.06, zHi, 0.05, 0.16, mTeal);
+        // 梯口过渡平台：接在最后一级之后（z -2.60~-1.55），不能再压在台阶正上方
+        fr(-10.45, -8.35, H1 - SLAB, H1, -2.60, -1.55, mSlab, true);
+        vs(-10.45, -8.35, H1 + 0.001, H1 + 0.022, -2.60, -1.55, mDeckF);
+        vs(-10.45, -8.35, H1 + 0.001, H1 + 0.022, -2.70, -2.60, mDeckF);
+        // 过渡平台北侧 / 东侧护栏（纯装饰，原来就不带碰撞）
+        vs(-10.45, -8.35, H1 + 0.86, H1 + 0.95, -2.70, -2.62, mTrim);
+        vs(-10.45, -8.35, H1 + 0.12, H1 + 0.16, -2.70, -2.64, mSteel);
+        [-10.42, -9.62, -8.82, -8.38].forEach(function (xx) {
+          vs(xx - 0.025, xx + 0.025, H1, H1 + 0.95, -2.69, -2.64, mSteel);
+        });
+        vs(-8.45, -8.37, H1 + 0.86, H1 + 0.95, -2.60, -1.55, mTrim);
+        vs(-8.45, -8.40, H1, H1 + 0.90, -1.60, -1.55, mSteel);
+      })();
+
+      /* ---------- 日光浴平台（短翼屋顶）：女儿墙 / 水塔 / 空调 / 躺椅 / 遮阳伞桌 ---------- */
+      const DECKH = 1.00;
+      fr(X0, SX1, H1, H1 + DECKH, SZ1 - 0.15, SZ1, mWall, false);       // 南女儿墙
+      fr(X0, X0 + 0.15, H1, H1 + DECKH, Z1, SZ1, mWall, false);         // 西女儿墙
+      // 东女儿墙：给楼梯 B 出口（z -1.60~0.40）开口
+      fr(SX1 - 0.15, SX1, H1, H1 + DECKH, Z1, -2.80, mWall, false);
+      fr(SX1 - 0.15, SX1, H1, H1 + DECKH, 0.40, SZ1, mWall, false);
+      vs(X0 - 0.03, SX1 + 0.03, H1 + DECKH, H1 + DECKH + 0.05, SZ1 - 0.18, SZ1 + 0.02, mTrim);   // 女儿墙压顶
+      vs(X0 - 0.02, X0 + 0.18, H1 + DECKH, H1 + DECKH + 0.05, Z1, SZ1 + 0.02, mTrim);
+      vs(SX1 - 0.18, SX1 + 0.02, H1 + DECKH, H1 + DECKH + 0.05, Z1, -2.80, mTrim);
+      vs(SX1 - 0.18, SX1 + 0.02, H1 + DECKH, H1 + DECKH + 0.05, 0.40, SZ1, mTrim);
+      vs(SX1 - 0.13, SX1 - 0.03, H1 + 0.95, H1 + 1.02, -1.55, 0.40, mTrim);      // 出口扶手
+      [-1.50, -0.60, 0.30].forEach(function (zz) {
+        vs(SX1 - 0.10, SX1 - 0.06, H1, H1 + 0.95, zz - 0.02, zz + 0.02, mSteel);
+      });
+      // 水塔 + 锥顶
+      addCyl(-13.10, H1 + 1.15, 4.30, 1.05, 2.30, mTower, false, false, true);
+      vs(-14.14, -12.06, H1 + 1.10, H1 + 1.18, 4.30 - 1.1, 4.30 + 1.1, mSteel);  // 箍带
+      (function () {
+        const cap = new THREE.Mesh(new THREE.ConeGeometry(1.16, 0.62, 12), mRoof);
+        cap.position.set(-13.10, H1 + 2.61, 4.30); worldGroup.add(cap);
+        const knob = new THREE.Mesh(new THREE.SphereGeometry(0.09, 8, 6), mSteel);
+        knob.position.set(-13.10, H1 + 2.98, 4.30); worldGroup.add(knob);
+      })();
+      // 空调外机（平台北侧贴西墙）
+      fr(-16.10, -15.35, H1, H1 + 1.05, -8.20, -7.10, mSteel, false);
+      fr(-16.10, -15.35, H1, H1 + 1.05, -6.70, -5.60, mSteel, false);
+      vs(-16.14, -15.31, H1 + 0.12, H1 + 0.95, -8.18, -8.12, mDark);
+      vs(-16.14, -15.31, H1 + 0.12, H1 + 0.95, -5.66, -5.60, mDark);
+      [-7.65, -6.15].forEach(function (zz) {
+        addCyl(-15.33, H1 + 0.54, zz, 0.24, 0.05, mDark, true, true);
+        addCyl(-15.31, H1 + 0.54, zz, 0.09, 0.05, mSteel, true, true);
+      });
+      lounger(-12.85, 0.60, H1); lounger(-11.75, 0.60, H1); lounger(-10.65, 0.60, H1);   // 整排西移，原来最东那张探出平台悬在楼梯 B 上方挡住上楼梯
+      // 遮阳伞桌（圆桌碰撞盒与旧版一致）+ 八边形遮阳伞
+      function deckTable(cx, cz) {
+        colBox(cx - 0.42, H1, cz - 0.42, cx + 0.42, H1 + 0.74, cz + 0.42, false);
+        addCyl(cx, H1 + 0.72, cz, 0.42, 0.05, mTrim, true);
+        addCyl(cx, H1 + 0.36, cz, 0.05, 0.70, mSteel, true);
+        addCyl(cx, H1 + 0.02, cz, 0.26, 0.04, mDark, true);
+        addCyl(cx, H1 + 1.30, cz, 0.035, 2.60, mSteel, true);
+        const um = new THREE.Mesh(new THREE.ConeGeometry(1.42, 0.44, 8), mParasol);
+        um.position.set(cx, H1 + 2.48, cz); worldGroup.add(um);
+        const fin = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 6), mTrim);
+        fin.position.set(cx, H1 + 2.72, cz); worldGroup.add(fin);
+      }
+      deckTable(-13.40, -4.60);
+      deckTable(-11.20, -7.60);
+      fr(-12.80, -10.60, H1, H1 + 0.44, -1.30, -0.90, mWood, false);      // 长椅（平台南半，不挡二层外廊下来的人）
+      vs(-12.76, -10.64, H1 + 0.44, H1 + 0.50, -1.30, -0.86, mSheet);
+      vs(-12.80, -10.60, H1 + 0.50, H1 + 0.95, -0.92, -0.86, mWood);      // 椅背
+      // 平台边缘灯（南女儿墙内侧）
+      for (let k = 0; k < 5; k++)
+        vs(X0 + 1.4 + k * 2.6, X0 + 1.7 + k * 2.6, H1 + DECKH - 0.10, H1 + DECKH - 0.02, SZ1 - 0.22, SZ1 - 0.16, mWarm);
+
+      /* ---------- 外廊柱（两层）：每根压在一道隔墙/端墙的延长线上，正好落在两扇门之间 ---------- */
+      const COL_X = [X0 + 0.15];
+      for (let i = 1; i < ROOM_X.length; i++) COL_X.push(ROOM_X[i][0] - 0.05);
+      COL_X.push(X1 - 0.35);
+      for (let ci = 0; ci < COL_X.length; ci++) {
+        const x = COL_X[ci];
+        if (x > 6.40 && x < 9.40) continue;      // 楼梯 A 的落脚口，不立柱
+        fr(x, x + 0.20, 0, H1, RAIL_Z0 + 0.02, RAIL_Z0 + 0.22, mTrim, true);
+        fr(x, x + 0.20, H1, H2, RAIL_Z0 + 0.02, RAIL_Z0 + 0.22, mTrim, true);
+        vs(x - 0.05, x + 0.25, 0, 0.26, RAIL_Z0 - 0.03, RAIL_Z0 + 0.27, mTeal);        // 柱脚
+        vs(x - 0.05, x + 0.25, H1 - 0.20, H1, RAIL_Z0 - 0.03, RAIL_Z0 + 0.27, mTrim);  // 柱头
+        vs(x - 0.05, x + 0.25, H1, H1 + 0.26, RAIL_Z0 - 0.03, RAIL_Z0 + 0.27, mTeal);
+        vs(x - 0.05, x + 0.25, H2 - 0.22, H2, RAIL_Z0 - 0.03, RAIL_Z0 + 0.27, mTrim);
+      }
+      // 外廊吸顶灯（吊在吊顶下，一层 / 二层）
+      for (let x = X0 + 1.70; x < X1; x += 3.40) {
+        vs(x - 0.30, x + 0.30, H1 - SLAB - 0.10, H1 - SLAB - 0.02, -10.90, -10.20, mTrim);
+        vs(x - 0.24, x + 0.24, H1 - SLAB - 0.125, H1 - SLAB - 0.10, -10.84, -10.26, mWarm);
+        vs(x - 0.30, x + 0.30, H2 - 0.10, H2 - 0.02, -10.90, -10.20, mTrim);
+        vs(x - 0.24, x + 0.24, H2 - 0.125, H2 - 0.10, -10.84, -10.26, mWarm);
+      }
+
+      /* ---------- 屋顶霓虹招牌（面向庭院） ---------- */
+      (function () {
+        // 支架
+        fr(-6.55, -6.25, H2 + 0.28, H2 + 3.16, -10.52, -10.24, mDark, false);
+        fr(-2.35, -2.05, H2 + 0.28, H2 + 3.16, -10.52, -10.24, mDark, false);
+        fr(-6.55, -6.25, H2 + 0.28, H2 + 0.40, -10.24, -10.06, mDark, false);
+        fr(-2.35, -2.05, H2 + 0.28, H2 + 0.40, -10.24, -10.06, mDark, false);
+        // 招牌板（自发光文字，4.8m × 2.2m，2:1 贴图不拉伸）
+        fr(-6.70, -1.90, H2 + 0.86, H2 + 3.06, -10.32, -10.24, mSign, false);
+        // 霓虹管框
+        vs(-6.76, -1.84, H2 + 0.80, H2 + 0.86, -10.26, -10.20, mNeonP);
+        vs(-6.76, -1.84, H2 + 3.06, H2 + 3.12, -10.26, -10.20, mNeonP);
+        vs(-6.76, -6.70, H2 + 0.86, H2 + 3.06, -10.26, -10.20, mNeonP);
+        vs(-1.90, -1.84, H2 + 0.86, H2 + 3.06, -10.26, -10.20, mNeonP);
+        // 招牌底下两根斜撑
+        vs(-6.60, -6.50, H2 + 0.30, H2 + 0.86, -10.42, -10.34, mDark);
+        vs(-2.30, -2.20, H2 + 0.30, H2 + 0.86, -10.42, -10.34, mDark);
+      })();
+
+      /* ---------- 庭院杂项：垃圾桶 / 消防栓 / 绿化池 / 场灯 ---------- */
+      addCyl(-9.30, 0.42, -5.20, 0.34, 0.84, mDark, false);
+      addCyl(-9.30, 0.88, -5.20, 0.36, 0.08, mSteel, true);
+      addCyl(2.20, 0.30, -9.10, 0.20, 0.60, mCarA, false);
+      addCyl(2.20, 0.62, -9.10, 0.24, 0.08, mSteel, true);
+      fr(9.60, 12.40, 0, 0.42, 2.40, 4.60, mConc, false);              // 花池
+      vs(9.56, 12.44, 0.42, 0.48, 2.36, 4.64, mTrim);
+      vs(9.70, 12.30, 0.46, 0.62, 2.50, 4.50, mBush);
+      fr(-17.60, -16.60, 0, 0.42, -4.00, -1.00, mConc, false);         // 西侧花池
+      vs(-17.64, -16.56, 0.42, 0.48, -4.04, -0.96, mTrim);
+      vs(-17.50, -16.70, 0.46, 0.62, -3.90, -1.10, mBush);
+      // 场地灯柱（细杆 + 灯头）
+      [[11.8, -16.0], [11.8, 6.2], [-17.2, 6.2], [-17.2, -16.9]].forEach(function (p) {
+        vs(p[0] - 0.07, p[0] + 0.07, 0, 4.05, p[1] - 0.07, p[1] + 0.07, mDark);
+        vs(p[0] - 0.30, p[0] + 0.30, 4.05, 4.12, p[1] - 0.30, p[1] + 0.30, mDark);
+        vs(p[0] - 0.22, p[0] + 0.22, 3.98, 4.05, p[1] - 0.22, p[1] + 0.22, mWarm);
+      });
+
+      /* ---------- 夜空：点状星群（原来是一堆方块，像撒了一地纸屑） ---------- */
+      (function () {
+        const N = 360;
+        const pos = new Float32Array(N * 3);
+        for (let i = 0; i < N; i++) {
+          const th = Math.random() * Math.PI * 2;
+          const ph = 0.08 + Math.random() * 0.55;
+          const r = 150 + Math.random() * 60;
+          pos[i * 3] = Math.cos(th) * Math.cos(ph) * r;
+          pos[i * 3 + 1] = Math.sin(ph) * r + 8;
+          pos[i * 3 + 2] = Math.sin(th) * Math.cos(ph) * r;
+        }
+        const col = new Float32Array(N * 3);
+        for (let i = 0; i < N; i++) {
+          const br = 0.45 + Math.random() * 0.55;
+          col[i * 3] = br * 0.86; col[i * 3 + 1] = br * 0.92; col[i * 3 + 2] = br;
+        }
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+        g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+        // 圆形柔边星点贴图：Points 的默认精灵是实心方块，在屏幕上会变成一片白纸屑
+        const starTex = mkTex(32, 32, function (sg, w, h) {
+          const gr = sg.createRadialGradient(16, 16, 0, 16, 16, 16);
+          gr.addColorStop(0, 'rgba(255,255,255,1)');
+          gr.addColorStop(0.30, 'rgba(236,242,255,0.85)');
+          gr.addColorStop(0.65, 'rgba(190,210,255,0.28)');
+          gr.addColorStop(1, 'rgba(160,190,255,0)');
+          sg.fillStyle = gr; sg.fillRect(0, 0, w, h);
+        });
+        const pm = new THREE.PointsMaterial({ map: starTex, color: 0xdfe8ff, vertexColors: true, size: 2.4, sizeAttenuation: true, fog: false, transparent: true, opacity: 0.95, depthWrite: false });
+        const pts = new THREE.Points(g, pm);
+        pts.frustumCulled = false;
+        worldGroup.add(pts);
+      })();
+    }
+
     /* ==================== 冻土冰渠（frost） ====================
        硬约束：全域地面 y=0，没有任何下沉；"冰渠 / 货槽"两侧是 0.30 米高的渠沿，可直接走上，不是高台。
        规模沿用旧货栈：场内 60×60、出生房 13×8、T 在 z=+25、CT 在 z=-25。
@@ -7856,10 +8830,55 @@ window.SFX_DATA = {
     if (mp === 'frost') list = team === 'T' ? SPAWN_T_FROST : SPAWN_CT_FROST;
     else if (mp === 'station') list = team === 'T' ? SPAWN_T_STATION : SPAWN_CT_STATION;
     else if (mp === 'yard') list = team === 'T' ? SPAWN_T_YARD : SPAWN_CT_YARD;
+    else if (mp === 'motel') list = team === 'T' ? SPAWN_T_MOTEL : SPAWN_CT_MOTEL;
     else list = team === 'T' ? SPAWN_T : SPAWN_CT;
     const s = list[rndInt(0, list.length - 1)];
-    return { x: s.x + rnd(-0.8, 0.8), z: s.z + rnd(-0.8, 0.8) };
+    // 汽车旅馆的点是贴着走廊/池边量出来的，抖动会把人抖进洗衣机、栏杆里
+    const jit = (mp === 'motel') ? 0 : 0.8;
+    const sx = s.x + rnd(-jit, jit), sz = s.z + rnd(-jit, jit), sy = s.y || 0;
+    // 汽车旅馆是 L 形 + 两层，固定 0/π 会让一部分出生点正脸贴墙；这里按现场开阔度挑朝向
+    const yaw = (mp === 'motel') ? openYaw(sx, sz, sy) : spawnYaw(team);
+    return { x: sx, z: sz, y: sy, yaw: yaw };
   }
+
+  // 该点脚下 y 这一层有没有地板（顶面正好在 y 附近），用来区分“前面真有路”和“前面直接悬空/翻过矮墙就是图外”
+  function hasFloorAt(x, z, y, rad) {
+    for (let i = 0; i < colliders.length; i++) {
+      const b = colliders[i];
+      if (b.off) continue;
+      if (Math.abs(b.max[1] - y) > 0.08) continue;
+      if (b.ob || b.sg) { if (colHit2D(b, x, z, rad)) return true; continue; }
+      if (x + rad > b.min[0] && x - rad < b.max[0] && z + rad > b.min[2] && z - rad < b.max[2]) return true;
+    }
+    return false;
+  }
+
+  // 从 (x,z,y) 朝 16 个方向探路：必须每一小步都在同一层地板上、且人站得下，遇到墙 / 栏杆 / 悬空立刻停，
+  // 取“能真正走最远”的方向作为出生朝向（返回 yaw；yaw=0 朝 -z，前向量 = (-sin yaw, -cos yaw)）
+  function openYaw(x, z, y) {
+    // 地图中心（汽车旅馆包围盒中点附近）：同为空旷时优先背对围墙、面朝场内
+    const CX = -3.0, CZ = -5.0;
+    const vx = CX - x, vz = CZ - z, vL = Math.hypot(vx, vz) || 1;
+    let best = 0, bestScore = -1, bestAxis = false;
+    for (let k = 0; k < 16; k++) {
+      const a = k * Math.PI / 8, dx = Math.sin(a), dz = Math.cos(a);
+      let d = 0;
+      for (let r = 0.25; r <= 10; r += 0.25) {
+        const px = x + dx * r, pz = z + dz * r;
+        if (!hasFloorAt(px, pz, y, 0.16)) break;          // 前面没地板：矮墙外、二层外廊边、楼梯井上空的悬空方向不算开阔
+        if (!canStandAt(px, pz, y, 1.7) || !canStandAt(px, pz, y, 0.4)) break;
+        d = r;
+      }
+      const inw = (dx * vx + dz * vz) / vL;               // 朝场内 +1，朝围墙/图外 -1
+      const score = d + 0.5 * inw;
+      const axis = (k % 4 === 0);   // 正北/正东/正南/正西：同分时优先正交方向
+      if (score > bestScore + 0.01 || (Math.abs(score - bestScore) <= 0.01 && axis && !bestAxis)) {
+        bestScore = score; best = Math.atan2(-dx, -dz); bestAxis = axis;
+      }
+    }
+    return best;
+  }
+
 
   /* 1.22.0 随机重生点：整张地图里随机抽一个可站的地面点出生（不再固定回出生房）。
      约束：脚下与四周 0.42m 都不能有障碍、避开发射者上一次的重生点（4m 内不重复）、
@@ -7867,15 +8886,28 @@ window.SFX_DATA = {
   function respawnPos(team, p) {
     const mp = cfgGet().map;
     const lim = (mp === 'station') ? 45.8 : (mp === 'yard' ? 21.8 : 27.8);
+    // 汽车旅馆不是中心对称图（x -16.2~9.2 / z -16.2~6.0），撒点窗口要贴着自己的包围盒走
+    const wx0 = (mp === 'motel') ? -16.3 : -lim, wx1 = (mp === 'motel') ? 11.3 : lim;
+    const wz0 = (mp === 'motel') ? -16.3 : -lim, wz1 = (mp === 'motel') ? 5.2 : lim;
     const others = [];
     G.players.forEach(function (q) { if (q !== p && q.inPlay && !q.spec && !q.dead) others.push(q); });
     const lastX = p ? p.rspX : undefined, lastZ = p ? p.rspZ : undefined;
-    for (let tries = 0; tries < 60; tries++) {
-      const x = rnd(-lim, lim), z = rnd(-lim, lim);
-      if (!canStandAt(x, z, 0, 1.7) || !canStandAt(x, z, 0, 0.4)) continue;
-      if (!canStandAt(x + 0.42, z, 0, 1.7) || !canStandAt(x - 0.42, z, 0, 1.7) ||
-          !canStandAt(x, z + 0.42, 0, 1.7) || !canStandAt(x, z - 0.42, 0, 1.7)) continue;
-      if (lastX !== undefined && Math.hypot(x - lastX, z - lastZ) < 4) continue;
+    const isMotel = (mp === 'motel');
+    for (let tries = 0; tries < 90; tries++) {
+      let x, z, y = 0;
+      if (isMotel) {
+        // 汽车旅馆两层都撒点：约 45% 落二层（外廊 / 客房 / 日光浴平台三块），其余落一层
+        if (Math.random() < 0.45) {
+          y = MOTEL_H1;
+          const pick = Math.random();
+          if (pick < 0.40) { x = rnd(-15.6, 8.8); z = rnd(-11.30, -10.70); }        // 二层外廊（柱与栏杆之间）
+          else if (pick < 0.68) { x = rnd(-15.6, 8.7); z = rnd(-15.4, -12.6); }     // 二层客房
+          else { x = rnd(-15.7, -10.5); z = rnd(-9.6, 5.4); }                      // 日光浴平台
+        } else { x = rnd(wx0, wx1); z = rnd(wz0, wz1); }
+      } else { x = rnd(-lim, lim); z = rnd(-lim, lim); }
+      // canStandAt 内部已经按玩家半径 PR 扩张过，再叠 ±0.42 等于要求 0.84 净空，会大面积误杀
+      if (!canStandAt(x, z, y, 1.7) || !canStandAt(x, z, y, 0.4)) continue;
+      if (lastX !== undefined && Math.hypot(x - lastX, z - lastZ) < 4 && Math.abs(y - (p && p.rspY || 0)) < 1) continue;
       let ok = true;
       for (let i = 0; i < others.length; i++) {
         const q = others[i];
@@ -7883,8 +8915,8 @@ window.SFX_DATA = {
         if (dd < (q.team === team ? 1.2 : 8)) { ok = false; break; }
       }
       if (!ok) continue;
-      if (p) { p.rspX = x; p.rspZ = z; }
-      return { x: x, z: z };
+      if (p) { p.rspX = x; p.rspZ = z; p.rspY = y; }
+      return { x: x, z: z, y: y, yaw: isMotel ? openYaw(x, z, y) : undefined };
     }
     const s = spawnPos(team);
     if (p) { p.rspX = s.x; p.rspZ = s.z; }
@@ -7892,14 +8924,15 @@ window.SFX_DATA = {
   }
 
   // 出生朝向：只有空间站按队伍给固定角（站在角落朝场地里），其余图沿用 0 / π
-  function spawnYaw(team) {
+  function spawnYaw(team, s) {
+    if (s && typeof s.yaw === 'number' && isFinite(s.yaw)) return s.yaw;
     if (cfgGet().map === 'station') return team === 'CT' ? -Math.PI / 2 : Math.PI / 2;
     return team === 'CT' ? Math.PI : 0;
   }
 
   function respawnPlayer(p) {
     const s = respawnPos(p.team, p);
-    p.x = s.x; p.y = 1.22; p.z = s.z;
+    p.x = s.x; p.y = s.y || 0; p.z = s.z;
     p.vx = p.vy = p.vz = 0;
     p.hp = MAX_HP;
     p.armor = MAX_ARMOR;
@@ -7920,7 +8953,7 @@ window.SFX_DATA = {
     p.mag = { usp: 12, knife: 0 };
     p.reserve = { usp: 100, knife: 0 };
     p.weapon = WI.usp;
-    p.yaw = spawnYaw(p.team);
+    p.yaw = spawnYaw(p.team, s);
     p.pitch = 0;
     if (isGG()) ggEquip(p, true);     // 军备竞赛：复活后拿回自己那一级的枪
 
@@ -8257,8 +9290,13 @@ window.SFX_DATA = {
     // 世界边界：旧图 60×60（±29.5），空间站 96×96（±47.4），雪地货场 48×48（±23.42）。
     // 外挂风道已撤除，空间站边界就卡在外壳内表面，人不会再被夹到壳外。
     const lim = (cfgGet().map === 'station') ? 47.4 : (cfgGet().map === 'yard' ? 23.42 : 29.5);
-    p.x = clamp(p.x, -lim, lim);
-    p.z = clamp(p.z, -lim, lim);
+    if (cfgGet().map === 'motel') {
+      // 汽车旅馆外圈围墙 x -18.6~13.6 / z -18.6~7.5，内表面各留 0.42 半径
+      p.x = clamp(p.x, -18.2, 13.2); p.z = clamp(p.z, -18.2, 7.1);
+    } else {
+      p.x = clamp(p.x, -lim, lim);
+      p.z = clamp(p.z, -lim, lim);
+    }
 
     // 玩家之间互相挡：撞到别人身上时沿连线推开，不能直接穿过去
     G.players.forEach(function (q) {
@@ -9093,6 +10131,7 @@ window.SFX_DATA = {
     { id: 'frost', name: '冻土冰渠', desc: '钢格高台 · 东西冰渠 · 观察台 · 集装箱槽', mode: 'tdm' },
     { id: 'station', name: '空间站', desc: '外环舱段 · 中央大厅混战 · 四臂双开气闸', mode: 'tdm' },
     { id: 'yard', name: '雪地货场', desc: '装卸仓 · 调度室 · 龙门吊货厢 · 冰面水洼 · 卧式油罐', mode: 'gungame' },
+    { id: 'motel', name: '汽车旅馆', desc: 'L 形外廊 · 泳池庭院 · 两层客房 · 日光浴平台', mode: 'gungame' },
   ];
   const DEFAULT_CFG = { mode: 'tdm', map: 'depot' };
 
@@ -9304,7 +10343,7 @@ window.SFX_DATA = {
       }
       pl.spec = spec;
       const s = spawnPos(pl.team);
-      pl.x = s.x; pl.y = 1.22; pl.z = s.z;
+      pl.x = s.x; pl.y = s.y || 0; pl.z = s.z;
     });
     broadcastRoom();
   }
@@ -9841,7 +10880,7 @@ window.SFX_DATA = {
         p.inPlay = false;
         p.spec = (slot.kind === 'SP');
         const s = spawnPos(team);
-        p.x = s.x; p.y = 1.22; p.z = s.z;
+        p.x = s.x; p.y = s.y || 0; p.z = s.z;
         p.hasSmooth = false;
         G.players.set(id, p);
         roomSet(slot.kind, slot.idx, id, p.name, false);
@@ -10587,7 +11626,7 @@ window.SFX_DATA = {
           p.spawnGuardUntil = now + SPAWN_GUARD_MS;   // 复活给 2 秒无敌，落地就打不着
           if (p.id === G.localId) showGuardTip();
           broadcast({ t: 'respawn', id: p.id, guard: SPAWN_GUARD_MS,
-            x: +p.x.toFixed(3), z: +p.z.toFixed(3), yaw: +p.yaw.toFixed(4) });
+            x: +p.x.toFixed(3), y: +p.y.toFixed(3), z: +p.z.toFixed(3), yaw: +p.yaw.toFixed(4) });
         }
         return;
       }
@@ -10982,11 +12021,11 @@ window.SFX_DATA = {
       me.team = msg.team;
       if (me.inPlay && !me.spec) {
         const s = spawnPos(me.team);
-        me.x = s.x; me.y = 1.22; me.z = s.z;
+        me.x = s.x; me.y = s.y || 0; me.z = s.z;
         me.vx = me.vy = me.vz = 0;
         me.hp = MAX_HP; me.armor = MAX_ARMOR; me.helmet = true;
         me.dead = false; me.deadAt = 0;
-        me.yaw = spawnYaw(me.team);
+        me.yaw = spawnYaw(me.team, s);
         me.pitch = 0;
         hideDeathScreen();
         setScope(false);
@@ -11275,11 +12314,12 @@ window.SFX_DATA = {
           $('hud').classList.remove('spectating');
           // 重生点由房主随机选定并随 respawn 消息下发，客户端直接用同一个坐标，避免两边各自抽点再被快照拉走
           const useMsg = (typeof msg.x === 'number' && isFinite(msg.x) && typeof msg.z === 'number' && isFinite(msg.z));
-          const s = useMsg ? { x: msg.x, z: msg.z } : spawnPos(p.team);
-          p.x = s.x; p.z = s.z; p.y = 1.22;
+          const useY = (typeof msg.y === 'number' && isFinite(msg.y));
+          const s = useMsg ? { x: msg.x, z: msg.z, y: useY ? msg.y : 0 } : spawnPos(p.team);
+          p.x = s.x; p.z = s.z; p.y = s.y || 0;
           p.vx = p.vy = p.vz = 0;
           // 出生朝向按队伍基准角重置，不能留着上次死亡的朝向
-          p.yaw = (useMsg && typeof msg.yaw === 'number' && isFinite(msg.yaw)) ? msg.yaw : spawnYaw(p.team);
+          p.yaw = (useMsg && typeof msg.yaw === 'number' && isFinite(msg.yaw)) ? msg.yaw : spawnYaw(p.team, s);
           p.pitch = 0;
           p.hp = MAX_HP;
           p.armor = MAX_ARMOR;
@@ -11296,6 +12336,14 @@ window.SFX_DATA = {
           if (isGG()) ggEquip(p, true);     // 军备竞赛：客户端复活也要拿回自己那一级的枪
           setScope(false);
           updateViewModel();
+        } else {
+          // 远端玩家：直接落到房主下发的出生点与朝向
+          if (typeof msg.x === 'number' && isFinite(msg.x) && typeof msg.z === 'number' && isFinite(msg.z)) {
+            p.x = msg.x; p.z = msg.z; p.y = (typeof msg.y === 'number' && isFinite(msg.y)) ? msg.y : 0;
+            p.sx = p.x; p.sy = p.y; p.sz = p.z;
+          }
+          if (typeof msg.yaw === 'number' && isFinite(msg.yaw)) { p.yaw = msg.yaw; p.syaw = p.yaw; }
+          p.spitch = 0;
         }
       }
       return;
@@ -11556,7 +12604,7 @@ window.SFX_DATA = {
   // 触屏灵敏度补偿：宽屏手机转一屏约等于桌面端同样的角度
   const TOUCH_SENS_BOOST = Math.max(1, Math.min(2.6, 1440 / Math.max(360, innerWidth)));
   let EDIT = false;   // 移动端键位编辑模式
-  const APP_VER = '1.21.20';   // 显示在菜单/设置里，改包时一起改
+  const APP_VER = '1.21.21';   // 显示在菜单/设置里，改包时一起改
   let TOUCH_DEAD = 0.28;     // 摇杆死区（半径比例），可在按键布局里调
   let TOUCH_RESET = null;    // 由 initTouchLayout 注入：恢复默认按键布局
   const IS_TOUCH = (navigator.maxTouchPoints || 0) > 0 &&
@@ -14192,10 +15240,10 @@ window.SFX_DATA = {
       G.players.forEach(function (p) {
         if (p.id === G.localId) {
           const s = spawnPos(p.team);
-          p.x = s.x; p.y = 1.22; p.z = s.z;
+          p.x = s.x; p.y = s.y || 0; p.z = s.z;
           // 开局必须按队伍基准角重置朝向：进场前是 T 方（yaw=0）再换到 CT 开打，
           // 不重置就会带着 0 度站在 z=-25 的 CT 房，正对后墙（看起来像面朝后方）
-          p.yaw = spawnYaw(p.team);
+          p.yaw = spawnYaw(p.team, s);
           p.pitch = 0;
           p.syaw = p.yaw; p.spitch = 0;
           p.sx = p.x; p.sy = p.y; p.sz = p.z;
