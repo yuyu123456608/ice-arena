@@ -476,7 +476,7 @@ body{background:var(--mil-bg);}
 }
 
 /* ---------- 屏幕四角框线 + 角标文字 ---------- */
-.mil-frame{position:absolute;inset:12px;z-index:3;pointer-events:none;}
+.mil-frame{position:fixed;z-index:3;pointer-events:none;inset:calc(12px + env(safe-area-inset-top,0px)) calc(12px + env(safe-area-inset-right,0px)) calc(12px + env(safe-area-inset-bottom,0px)) calc(12px + env(safe-area-inset-left,0px));}
 .mil-frame i{position:absolute;width:26px;height:26px;border:2px solid rgba(230,178,60,.75);}
 .mil-frame i.tl{left:0;top:0;border-right:none;border-bottom:none;}
 .mil-frame i.tr{right:0;top:0;border-left:none;border-bottom:none;}
@@ -704,7 +704,7 @@ input[type=range]:focus{border:none;box-shadow:none;}
   .cfgchip{padding:5px 9px;}
   .cfgchip b{font-size:12px;}
   .roomitem{padding:7px 10px;}
-  .mil-frame{inset:6px;}
+  .mil-frame{inset:calc(6px + env(safe-area-inset-top,0px)) calc(6px + env(safe-area-inset-right,0px)) calc(6px + env(safe-area-inset-bottom,0px)) calc(6px + env(safe-area-inset-left,0px));}
   .mil-frame .mil-tag,.mil-frame .mil-tag-r{display:none;}
 }
 @media (max-width:700px){
@@ -1082,9 +1082,9 @@ window.SFX_DATA = {
       auto: true, spread: 0.019, moveSpread: 0.040, range: 100, sound: 'p90', reload: 3.3, recV: 0.016, recH: 0.012,
       pattern: 'p90', bloomAdd: 0.008, bloomMax: 0.030, wallPen: 0.28 },
     { id: 'm3', name: '新星', slot: 1, dmg: 20, pen: 0.50, rmod: 0.95, rpm: 68.57, magSize: 8, maxReserve: 32,
-      auto: false, pellets: 9, spread: 0.055, moveSpread: 0.030, range: 45, sound: 'm3', reload: 4.6, recV: 0.100, recH: 0.030, wallPen: 0.05 },
+      auto: false, pellets: 9, spread: 0.055, moveSpread: 0.030, range: 76.2, falloff: 76.2, sound: 'm3', reload: 4.6, recV: 0.100, recH: 0.030, wallPen: 0.05 },
     { id: 'xm1014', name: 'XM1014', slot: 1, dmg: 20, pen: 0.57, rmod: 0.95, rpm: 240, magSize: 7, maxReserve: 32,
-      auto: true, pellets: 6, spread: 0.060, moveSpread: 0.035, range: 45, sound: 'xm1014', reload: 2.8, recV: 0.060, recH: 0.025, wallPen: 0.05 },
+      auto: true, pellets: 6, spread: 0.060, moveSpread: 0.035, range: 77.42, falloff: 77.42, sound: 'xm1014', reload: 2.8, recV: 0.060, recH: 0.025, wallPen: 0.05 },
     { id: 'galil', name: '加利尔 AR', slot: 1, dmg: 30, pen: 0.79, rmod: 0.98, rpm: 685.71, magSize: 35, maxReserve: 90,
       auto: true, spread: 0.015, moveSpread: 0.055, range: 130, sound: 'galil', reload: 2.6, recV: 0.042, recH: 0.022,
       pattern: 'ak', bloomAdd: 0.009, bloomMax: 0.034, wallPen: 0.50 },
@@ -1134,6 +1134,13 @@ window.SFX_DATA = {
     const rpm = (scoped && w && w.scopedRpm) ? w.scopedRpm : (w ? w.rpm : 600);
     return 60000 / rpm;
   }
+
+  /* 管式弹仓霰弹枪：CS 1.6 是逐发装填——塞一发就能打一枪，不必等整仓装满。
+     m3 / xm1014 / sawedoff 用护木下的管式弹仓；MAG-7 是盒式弹匣，仍是整匣更换。 */
+  const SHELL_GUNS = { m3: 1, xm1014: 1, sawedoff: 1 };
+  function isShellGun(w) { return !!(w && SHELL_GUNS[w.id]); }
+  // 每发装填时间：武器表里的整仓时间按发数均分（m3 4.6/8=0.575s，xm1014 2.8/7=0.40s）
+  function shellLoadTime(w) { return Math.max(0.18, (w.reload || 2) / Math.max(1, w.magSize)); }
 
   // 命中部位倍率（CS 1.6）
   const ZONE_HEAD = 4.0, ZONE_CHEST = 1.0, ZONE_STOMACH = 1.25, ZONE_LEGS = 0.75;
@@ -1686,6 +1693,30 @@ window.SFX_DATA = {
       o.start(t); o.stop(t + 0.04);
     },
 
+    /* 逐发装填：托起枪身、露出护木下的装填口 */
+    shellOpen: function () {
+      if (!this.ready) return;
+      this._rub(24);
+      this._bolt(46, 0.40);
+    },
+    /* 逐发装填：把一发弹压进弹仓（每发一声，音高按第几发微调，避免机械重复） */
+    shellIn: function (wid, n) {
+      if (!this.ready) return;
+      const ctx = this.ctx, t = ctx.currentTime;
+      const p = 1 + ((n || 1) % 3) * 0.05;
+      const b = ctx.createBufferSource(); b.buffer = this._noiseBuf(0.05);
+      const bp = ctx.createBiquadFilter(); bp.type = 'bandpass';
+      bp.frequency.value = 1250 * p; bp.Q.value = 1.5;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0008, t);
+      g.gain.exponentialRampToValueAtTime(0.30, t + 0.006);
+      g.gain.exponentialRampToValueAtTime(0.0005, t + 0.05);
+      b.connect(bp); bp.connect(g); g.connect(this.master);
+      b.start(t); b.stop(t + 0.06);
+      this.click(760 * p, 0.024, 0.24, 'square', 0.004);
+      this.click(1580 * p, 0.014, 0.13, 'square', 0.012);
+    },
+
     empty: function () {
       if (!this.ready) return;
       this.click(1300, 0.03, 0.09, 'square', 0);
@@ -2162,11 +2193,12 @@ window.SFX_DATA = {
   }
 
   // 圆柱体（木桶/铁桶）：碰撞按外接方框近似，够用且省事
-  function addCyl(cx, cy, cz, r, h, mat, noCollide, layX, noPen) {
+  function addCyl(cx, cy, cz, r, h, mat, noCollide, layX, noPen, layZ) {
     const geo = new THREE.CylinderGeometry(r, r, h, 10);
     const m = new THREE.Mesh(geo, mat);
     m.position.set(cx, cy, cz);
-    if (layX) m.rotation.x = Math.PI / 2;   // 立起来的圆盘（车轮）
+    if (layX) m.rotation.x = Math.PI / 2;   // 轴沿 Z
+    else if (layZ) m.rotation.z = Math.PI / 2;   // 轴沿 X（车长沿 Z 时的车轮）
     worldGroup.add(m);
     if (!noCollide) {
       const q = r * 0.72;
@@ -5753,6 +5785,7 @@ window.SFX_DATA = {
       /* ---------- 客房正面：墙裙 / 门套 / 门扇 / 门牌 / 窗 / 壁灯 ---------- */
       function roomFront(r, y0, dc, label, idx) {
         const x0 = r[0], x1 = r[1];
+        const doorWest = dc < (x0 + x1) / 2;   // 205 的门洞挪到西侧：窗、门牌、壁灯镜像到门洞另一侧，避免窗盖在门上
         // 青绿墙裙（门洞两侧，贴墙面 2.5cm）+ 白色压条
         vs(x0, dc - 0.60, y0 + 0.02, y0 + 1.02, -11.80, -11.775, mTeal);
         vs(dc + 0.60, x1, y0 + 0.02, y0 + 1.02, -11.80, -11.775, mTeal);
@@ -5768,18 +5801,26 @@ window.SFX_DATA = {
         vs(dc + 0.592, dc + 0.608, y0 + 0.42, y0 + 0.94, -12.82, -12.28, mDoorPanel);
         vs(dc + 0.592, dc + 0.608, y0 + 1.20, y0 + 1.80, -12.82, -12.28, mDoorPanel);
         vs(dc + 0.50, dc + 0.545, y0 + 0.98, y0 + 1.08, -12.96, -12.82, mSteel);   // 门把手
-        // 门牌（门东侧的墙上，1.6m 高）
-        vs(dc + 0.66, dc + 0.895, y0 + 1.62, y0 + 1.725, -11.80, -11.788, plateMat(label));
-        // 窗：白色窗套 + 十字窗棂 + 窗台（亮灯/熄灯交替）
-        const wx0 = x0 + 0.34, wx1 = x0 + 1.58;
-        vs(x0 + 0.27, x0 + 1.65, y0 + 0.99, y0 + 2.21, -11.80, -11.75, mTrim);
+        // 门牌（门洞外侧的墙上，1.6m 高；门洞在西侧时挂到门西边）
+        if (doorWest) vs(dc - 0.895, dc - 0.66, y0 + 1.62, y0 + 1.725, -11.80, -11.788, plateMat(label));
+        else vs(dc + 0.66, dc + 0.895, y0 + 1.62, y0 + 1.725, -11.80, -11.788, plateMat(label));
+        // 窗：白色窗套 + 十字窗棂 + 窗台（亮灯/熄灯交替；永远开在门洞的另一侧，不和门洞重叠）
+        const fA = doorWest ? x1 - 1.65 : x0 + 0.27, fB = doorWest ? x1 - 0.27 : x0 + 1.65;
+        const wx0 = doorWest ? x1 - 1.58 : x0 + 0.34, wx1 = doorWest ? x1 - 0.34 : x0 + 1.58;
+        const sA = doorWest ? x1 - 1.69 : x0 + 0.23, sB = doorWest ? x1 - 0.23 : x0 + 1.69;
+        vs(fA, fB, y0 + 0.99, y0 + 2.21, -11.80, -11.75, mTrim);
         vs(wx0, wx1, y0 + 1.06, y0 + 2.14, -11.75, -11.73, (idx % 3 === 1) ? mGlassDark : mGlassLit);
         vs((wx0 + wx1) / 2 - 0.025, (wx0 + wx1) / 2 + 0.025, y0 + 1.06, y0 + 2.14, -11.73, -11.705, mTrim);
         vs(wx0, wx1, y0 + 1.575, y0 + 1.625, -11.73, -11.705, mTrim);
-        vs(x0 + 0.23, x0 + 1.69, y0 + 0.93, y0 + 0.99, -11.80, -11.70, mTrim);
-        // 壁灯：深色背板 + 暖光灯罩
-        vs(dc - 0.88, dc - 0.62, y0 + 2.24, y0 + 2.58, -11.80, -11.77, mDark);
-        vs(dc - 0.85, dc - 0.65, y0 + 2.30, y0 + 2.52, -11.77, -11.62, mWarm);
+        vs(sA, sB, y0 + 0.93, y0 + 0.99, -11.80, -11.70, mTrim);
+        // 壁灯：深色背板 + 暖光灯罩（门洞另一侧上方）
+        if (doorWest) {
+          vs(dc + 0.62, dc + 0.88, y0 + 2.24, y0 + 2.58, -11.80, -11.77, mDark);
+          vs(dc + 0.65, dc + 0.85, y0 + 2.30, y0 + 2.52, -11.77, -11.62, mWarm);
+        } else {
+          vs(dc - 0.88, dc - 0.62, y0 + 2.24, y0 + 2.58, -11.80, -11.77, mDark);
+          vs(dc - 0.85, dc - 0.65, y0 + 2.30, y0 + 2.52, -11.77, -11.62, mWarm);
+        }
       }
       /* ---------- 一层：7 间客房门 + 前墙 ---------- */
       for (let i = 0; i < ROOM_X.length; i++) {
@@ -6189,15 +6230,17 @@ window.SFX_DATA = {
         const wl = [L0 + 0.78, L1 - 0.78];
         wl.forEach(function (lc) {
           if (alongX) {
-            addCyl(lc, 0.33, W0 - 0.03, 0.33, 0.24, mDark, true, false);
-            addCyl(lc, 0.33, W1 + 0.03, 0.33, 0.24, mDark, true, false);
-            addCyl(lc, 0.33, W0 - 0.06, 0.16, 0.25, mSteel, true, false);
-            addCyl(lc, 0.33, W1 + 0.06, 0.16, 0.25, mSteel, true, false);
+            // 车长沿 X：轮轴沿 Z（layX 把圆柱轴转到 Z）
+            addCyl(lc, 0.33, W0 - 0.03, 0.33, 0.24, mDark, true, true);
+            addCyl(lc, 0.33, W1 + 0.03, 0.33, 0.24, mDark, true, true);
+            addCyl(lc, 0.33, W0 - 0.06, 0.16, 0.25, mSteel, true, true);
+            addCyl(lc, 0.33, W1 + 0.06, 0.16, 0.25, mSteel, true, true);
           } else {
-            addCyl(W0 - 0.03, 0.33, lc, 0.33, 0.24, mDark, true, true);
-            addCyl(W1 + 0.03, 0.33, lc, 0.33, 0.24, mDark, true, true);
-            addCyl(W0 - 0.06, 0.33, lc, 0.16, 0.25, mSteel, true, true);
-            addCyl(W1 + 0.06, 0.33, lc, 0.16, 0.25, mSteel, true, true);
+            // 车长沿 Z：轮轴沿 X（layZ 把圆柱轴转到 X）
+            addCyl(W0 - 0.03, 0.33, lc, 0.33, 0.24, mDark, true, false, false, true);
+            addCyl(W1 + 0.03, 0.33, lc, 0.33, 0.24, mDark, true, false, false, true);
+            addCyl(W0 - 0.06, 0.33, lc, 0.16, 0.25, mSteel, true, false, false, true);
+            addCyl(W1 + 0.06, 0.33, lc, 0.16, 0.25, mSteel, true, false, false, true);
           }
         });
       }
@@ -8811,6 +8854,7 @@ window.SFX_DATA = {
       slots: { 1: null, 2: 'usp', 3: 'knife' },
       mag: { usp: 12, knife: 0 }, reserve: { usp: 100, knife: 0 },
       reloading: false, reloadEnd: 0, nextShot: 0,
+      reloadShell: false, reloadShellIn: 0, shellInAt: 0,   // 管式霰弹枪逐发装填
       shotCount: 0, lastShotAt: 0, bloom: 0, recovP: 0, recovY: 0, scoped: false,
       scopeLockUntil: 0, boltAt: 0,
       onGround: true, crouch: false, crouchT: 0,
@@ -8956,6 +9000,7 @@ window.SFX_DATA = {
     p.yaw = spawnYaw(p.team, s);
     p.pitch = 0;
     if (isGG()) ggEquip(p, true);     // 军备竞赛：复活后拿回自己那一级的枪
+    if (p.ai) { aiReset(p); aiEquip(p); }   // AI 机器人：清行为状态并重新发枪
 
     if (p.id === G.localId) {
       hideDeathScreen();
@@ -9544,10 +9589,9 @@ window.SFX_DATA = {
     const x = Math.sin(seed * 12.9898 + salt * 78.233) * 43758.5453;
     return x - Math.floor(x);
   }
-  /* 1.22.0 弹道改版：不再做水平/大范围锥形散射。
-     普通枪：水平方向零偏移，只有随发数确定的一点点垂直微偏（amount 的 0.22 倍以内）；
-     霰弹：多颗弹丸在同一发里同时射出，沿垂直方向等距排开成一条竖线（幅度 0.55×amount），
-     水平仍为零偏移，再叠加弹道下坠形成"轻微弯曲的垂直弹道"。 */
+  /* 弹道：普通枪保持轻微垂直微偏；霰弹枪一次打出多颗弹丸，按圆形区域随机散布。
+     霰弹的散布量由 fireSpread() 控制：站立不动时 amount=0（全部弹丸沿准心同一点，不散射），
+     奔跑/跳跃/腾空时才按范围散布（每颗弹丸在圆盘内独立取点，面积均匀）。 */
   const BALL_K = 0.00032;            // 弹道下坠系数：y(t) = y0 + dir.y·t − BALL_K·t²（40 米约下落 0.5 米）
   function spreadDir(yaw, pitch, amount, seq) {
     if (amount <= 0) return dirFrom(yaw, pitch);
@@ -9556,9 +9600,14 @@ window.SFX_DATA = {
     return dirFrom(yaw, clamp(pitch + u * amount * 0.22, -1.5, 1.5));
   }
   function pelletDir(yaw, pitch, amount, seq, idx, n) {
-    const f = (n > 1) ? (idx / (n - 1) - 0.5) * 2 : 0;   // -1..1
-    const off = f * amount * 0.55;
-    return dirFrom(yaw, clamp(pitch + off, -1.5, 1.5));
+    if (!(amount > 0)) return dirFrom(yaw, pitch);    // 站定：零散射，多颗弹丸同一点
+    // 每颗弹丸独立取点：面积均匀的圆盘（r = sqrt(u)），比一条竖线更接近真实霰弹的圆形散布
+    const sd = (seq || 0) * 13.37 + idx * 7.19 + 0.731;
+    const r = Math.sqrt(detRand(sd, 2)) * amount * 0.55;
+    const th = detRand(sd, 5) * Math.PI * 2;
+    const ox = Math.cos(th) * r, oy = Math.sin(th) * r;
+    const cp = Math.max(0.25, Math.cos(pitch));
+    return dirFrom(yaw - ox / cp, clamp(pitch + oy, -1.5, 1.5));
   }
 
   function traceShotStraight(shooter, ox, oy, oz, dir, maxT, wallPen) {
@@ -10119,6 +10168,11 @@ window.SFX_DATA = {
   const ROOM_CT_SIZE = 5;
   const ROOM_SP_SIZE = 2;
   const ROOM_KINDS = ['T', 'CT', 'SP'];
+  // 补位机器人：占一个 T / CT 战斗位，站桩不动、不开火，其余（被打死、3 秒复活、计分、
+  // 军备竞赛升降级）一律沿用普通玩家的同一套代码，所以「重生机制与玩家一致」是结构性保证
+  const BOT_ID_BASE = 7000;        // 机器人 id 段，避开玩家 id（从 2 起）和训练靶 900/901
+  const BOT_LIMIT = 10;            // 最多补满 5v5 的十个战斗位
+  let botIdSeq = 0;                // 机器人编号：只增不减，避免删了再加时 id 复用让客户端认成旧实体
 
   /* 对局模式清单：以后加模式只往这里加一条，房间界面会自动多一个选项 */
   const MATCH_MODES = [
@@ -10350,11 +10404,21 @@ window.SFX_DATA = {
 
   // 开局消息统一带上房间当前的地图与模式。
   // 中途进场的人如果只按自己本地存的那张图建场景，就会在冻土房里看到旧货栈
-  function startMsg(spec, team) {
+  function startMsg(spec, team, p) {
     const c = cfgGet();
     const m = { t: 'start', spec: spec ? 1 : 0, map: c.map, mode: c.mode, team: team || null };
     if (c.map === 'station') m.st = stPack();   // 闸点损坏表 / 已拉下的闸 / 门是否已开
     if (c.map === 'yard') m.yd = ydOpen.slice(); // 货厢两扇滑门是开是关
+    /* 断线重连：主机把这个人此刻的位置/朝向/血量/护甲/手上武器一起带回去。
+       不带这一包，客户端只能按"新进场"从出生点满血拿手枪开始——等于重连就白送一次重生。 */
+    if (p) {
+      m.rsp = {
+        x: +p.x.toFixed(2), y: +p.y.toFixed(2), z: +p.z.toFixed(2),
+        yw: +p.yaw.toFixed(3), pt: +p.pitch.toFixed(3),
+        hp: Math.max(0, Math.round(p.hp)), ar: Math.max(0, Math.round(p.armor)), hl: p.helmet ? 1 : 0,
+        we: p.weapon, sl: p.slots, mg: p.mag, rs: p.reserve
+      };
+    }
     return m;
   }
 
@@ -10421,7 +10485,12 @@ window.SFX_DATA = {
       if (p.id === G.localId) return;
       const pos = roomOfId(p.id);
       const ready = !!(pos && G.room[pos.kind][pos.idx].ready);
-      if (ready) enterMatch(p);
+      if (ready) {
+        // 机器人再播一次 join：它的名字不进快照，只靠 join / wel 名单传递，
+        // 这样开局那一刻新连进来的客户端也能立刻显示 BOT-x 而不是「玩家7001」
+        if (p.isBot) broadcast({ t: 'join', id: p.id, name: p.name, team: p.team, kills: 0, deaths: 0 });
+        enterMatch(p);
+      }
     });
     broadcastRoom();
   }
@@ -10567,6 +10636,840 @@ window.SFX_DATA = {
     return true;
   }
 
+  /* ---------- 补位机器人 ----------
+     机器人不是另一套实体：它就是 G.players 里一个普通 player，input 恒为 0（所以站在那一动不动、
+     也永远不开火），只多一个 isBot 标记。正因为走的是同一条数据通路，hostTick 里的
+     「死了 3 秒后 respawnPlayer + 2 秒复活保护」、applyDamage 里的扣血/爆头/计分、
+     快照同步、军备竞赛升枪，全都自动和玩家一模一样。 */
+  function botCount() {
+    let n = 0;
+    G.players.forEach(function (p) { if (p.isBot) n++; });
+    return n;
+  }
+
+  // 房主点「加一个机器人」：找一个空战斗位塞进去。观战位不给机器人（它是靶子，不是观众）
+  function hostAddBot() {
+    if (!G.isHost) { setStatus('hostStatus', '只有房主可以添加机器人。', 'err'); return null; }
+    if (G.started) { setStatus('hostStatus', '对局已经开始了，等回到房间再加机器人。', 'err'); return null; }
+    if (botCount() >= BOT_LIMIT) { setStatus('hostStatus', '机器人最多补满 10 个战斗位。', 'err'); return null; }
+    const nt = G.room.T.filter(Boolean).length, nc = G.room.CT.filter(Boolean).length;
+    let kind = (nt <= nc) ? 'T' : 'CT';           // 两边人数持平就往 T 塞，保持 5v5 平衡
+    let idx = roomFreeIdx(kind);
+    if (idx < 0) { kind = (kind === 'T') ? 'CT' : 'T'; idx = roomFreeIdx(kind); }
+    if (idx < 0) { setStatus('hostStatus', 'T / CT 位都坐满了，没有位置给机器人。', 'err'); return null; }
+
+    botIdSeq++;
+    const id = BOT_ID_BASE + botIdSeq, nm = 'BOT-' + botIdSeq;
+    const p = createPlayer(id, nm, kind);
+    p.isBot = true;
+    p.inPlay = false; p.spec = false;             // 和刚进房的人类一样，等房主开局才真正进场
+    const s = spawnPos(kind);
+    p.x = s.x; p.y = s.y || 0; p.z = s.z;
+    p.hasSmooth = false;
+    G.players.set(id, p);
+    roomSet(kind, idx, id, nm, true);             // 机器人默认就绪：房主一个人也能开局打靶
+    // 大厅里的人靠这条 join 拿到名字与队伍（快照里不带名字，晚建实体会显示成「玩家7001」）
+    broadcast({ t: 'join', id: id, name: nm, team: kind, kills: 0, deaths: 0 });
+    addFeed(esc(nm) + ' 补位进入房间');
+    broadcastRoom();
+    setStatus('hostStatus', nm + ' 已补位 · 站桩不开火，重生规则与玩家一致', 'ok');
+    return p;
+  }
+
+  // 单个删除：座位、玩家表、场上模型、客户端名单一起清
+  function removeBotById(pid) {
+    const p = G.players.get(pid);
+    if (!p || !p.isBot) return false;
+    const pos = roomOfId(pid);
+    if (pos) G.room[pos.kind][pos.idx] = null;
+    removePlayerMesh(p);
+    G.players.delete(pid);
+    broadcast({ t: 'leave', id: pid });
+    return true;
+  }
+
+  // 房主一键清场（点单个机器人的座位也能单独踢，走的是既有的踢人流程）
+  function hostClearBots() {
+    if (!G.isHost) return 0;
+    const ids = [];
+    G.players.forEach(function (p) { if (p.isBot) ids.push(p.id); });
+    for (let i = 0; i < ids.length; i++) removeBotById(ids[i]);
+    if (ids.length) {
+      addFeed('机器人已全部撤出房间');
+      broadcastRoom();
+      setStatus('hostStatus', '机器人已全部撤出。', 'ok');
+    }
+    return ids.length;
+  }
+
+  /* ---------- 机器人补位（会走位、会对枪，固定困难档） ----------
+     和站桩 bot 的差别只有两处：每 tick 由 aiTick() 往 p.input 里写方向、并直接调 hostFire 开火。
+     移动/碰撞/重力/楼梯、扣血/爆头/计分、3 秒复活、快照同步、军备竞赛升枪全部复用玩家那条链路，
+     所以对客户端来说它就是一个真人：会转身、会侧移、会拉开距离、会蹲下点射，只是枪法固定在困难档。 */
+  const AI_ID_BASE = 9000;        // AI 机器人 id 段（站桩 bot 用 7000 段，训练靶 900/901）
+  let aiIdSeq = 0;
+  const AI_SKILL = {
+    seeRange: 34,      // 视野：超过这个距离不主动索敌
+    fireRange: 28,     // 开火距离上限
+    near: 6.5,         // 比这还近就后撤拉开
+    far: 17,           // 比这还远就压上去
+    reactMs: 165,      // 看见敌人到开第一枪的反应时间
+    scanMs: 110,       // 索敌/视线重扫间隔
+    aimErr: 0.013,     // 每发准心的随机抖动（弧度，约 0.75°）
+    turnRate: 9,       // 转身速度（rad/s）
+    strafeMs: 620,     // 一次侧移持续多久
+    stuckMs: 750,      // 这么久挪不动就判定卡墙
+    detourMs: 850,     // 卡墙后绕行多久
+    planMs: 700        // 路线重算间隔（目标挪超过 3 米也会立刻重算）
+  };
+
+  /* 手里是什么枪，就按什么枪的脾气打（真人不会拿手枪在 30 米外跟人对射，
+     也不会端着 AWP 冲进走廊）。near/far 是「太近要退 / 太远要压上」的界线，
+     fire 是开火距离上限，react 是看见到第一枪的反应，err 是准心抖动，
+     bMin/bMax 是每组点几发，pause 是组与组之间的停顿，crouch 提高蹲下概率，
+     hold 会站定打（狙击），rush 则表示近距离继续顶上去而不是后退。 */
+  const AI_GUN = {
+    pistol: { near: 2.5, far: 10, fire: 15, react: 215, err: 0.021, bMin: 2, bMax: 4, pause: 200, crouch: 0.15, hold: false, rush: true },
+    smg: { near: 3.0, far: 16, fire: 20, react: 180, err: 0.017, bMin: 4, bMax: 8, pause: 150, crouch: 0.10, hold: false, rush: true },
+    rifle: { near: 4.5, far: 23, fire: 29, react: 165, err: 0.013, bMin: 3, bMax: 5, pause: 175, crouch: 0.40, hold: false, rush: false },
+    sniper: { near: 8.0, far: 40, fire: 44, react: 300, err: 0.008, bMin: 1, bMax: 1, pause: 520, crouch: 0.60, hold: true, rush: false },
+    shotgun: { near: 1.8, far: 6.5, fire: 9, react: 150, err: 0.030, bMin: 1, bMax: 2, pause: 230, crouch: 0.05, hold: false, rush: true },
+    mg: { near: 4.0, far: 19, fire: 25, react: 205, err: 0.019, bMin: 6, bMax: 11, pause: 190, crouch: 0.55, hold: false, rush: false },
+    knife: { near: 0, far: 1.9, fire: 2.2, react: 130, err: 0, bMin: 1, bMax: 1, pause: 260, crouch: 0, hold: false, rush: true, melee: true },
+  };
+  function aiGun(w) {
+    const id = (w && w.id) || '';
+    if (w && w.melee) return AI_GUN.knife;      // 小刀：没有射程，只有『贴上去砍』
+    if (id === 'awp' || id === 'scout' || id === 'g3sg1' || id === 'sg550') return AI_GUN.sniper;
+    if (id === 'm3' || id === 'xm1014') return AI_GUN.shotgun;
+    if (id === 'm249' || id === 'negev') return AI_GUN.mg;
+    if (id === 'usp' || id === 'glock' || id === 'deagle' || id === 'elite' || id === 'fiveseven') return AI_GUN.pistol;
+    if (id === 'mp5' || id === 'p90' || id === 'mac10' || id === 'tmp' || id === 'ump45' || id === 'bizon') return AI_GUN.smg;
+    return AI_GUN.rifle;
+  }
+
+  function aiBotCount() {
+    let n = 0;
+    G.players.forEach(function (p) { if (p.ai) n++; });
+    return n;
+  }
+
+  function aiReset(p) {
+    p.aiTarget = 0; p.aiVis = false; p.aiSeeAt = 0; p.aiScanAt = 0;
+    p.aiBurst = 0; p.aiBurstMax = 4 + Math.floor(Math.random() * 4);
+    p.aiPauseUntil = 0; p.aiStrafeAt = 0; p.aiStrafeSign = 1;
+    p.aiCrouchUntil = 0; p.aiCrouchDecideAt = 0;
+    p.aiPosAt = 0; p.aiPosX = p.x; p.aiPosZ = p.z;
+    p.aiDetourUntil = 0; p.aiDetourSign = 1;
+    p.aiWander = null; p.aiWanderUntil = 0;
+    p.aiPath = null; p.aiPathI = 0; p.aiPathAt = 0; p.aiPathGoal = null; p.aiPathHard = 0;
+    p.aiLeverAt = 0; p.aiLeverIdx = -1; p.aiLeverGiveAt = 0;
+    p.aiHear = null; p.aiInfo = null; p.aiSpot = null; p.aiHoldUntil = 0;
+    p.aiNearPath = null; p.aiNearI = 0; p.aiNearAt = 0; p.aiNearLeft = 99; p.aiPlanFailAt = 0;
+    p.aiProbeAt = 0; p.aiProbeUntil = 0; p.aiProbeYaw = 0; p.aiProbeFail = 0; p.aiProbeBest = 1e9;
+    p.lastFireAt = 0;
+    p.aiStuckAt = 0; p.aiSlideUntil = 0; p.aiSlideSign = 1;
+  }
+
+  // 机器人出生装备：CT 拿 M4A1、T 拿 AK-47，各自满弹满备弹（军备竞赛的枪由 ggEquip 决定，这里不插手）
+  function aiEquip(p) {
+    if (isGG()) return;
+    const rid = (p.team === 'CT') ? 'm4a1' : 'ak47';
+    const wi = WI[rid];
+    if (wi == null || !WEAPONS[wi]) return;
+    const w = WEAPONS[wi];
+    p.slots[1] = rid;
+    p.mag[rid] = w.magSize;
+    p.reserve[rid] = w.maxReserve;
+    p.weapon = wi;
+    p.reloading = false;
+    p.nextShot = 0;
+    p.aiBurst = 0;
+    p.aiPauseUntil = 0;
+  }
+
+  // 房主点「加一个机器人」：会走位、会对枪的那一种
+  function hostAddAiBot() {
+    if (!G.isHost) { setStatus('hostStatus', '只有房主可以添加机器人。', 'err'); return null; }
+    if (G.started) { setStatus('hostStatus', '对局已经开始了，等回到房间再加机器人。', 'err'); return null; }
+    if (botCount() >= BOT_LIMIT) { setStatus('hostStatus', '机器人最多补满 10 个战斗位。', 'err'); return null; }
+    const nt = G.room.T.filter(Boolean).length, nc = G.room.CT.filter(Boolean).length;
+    let kind = (nt <= nc) ? 'T' : 'CT';
+    let idx = roomFreeIdx(kind);
+    if (idx < 0) { kind = (kind === 'T') ? 'CT' : 'T'; idx = roomFreeIdx(kind); }
+    if (idx < 0) { setStatus('hostStatus', 'T / CT 位都坐满了，没有位置给机器人。', 'err'); return null; }
+
+    aiIdSeq++;
+    const id = AI_ID_BASE + aiIdSeq, nm = 'AI-' + aiIdSeq;
+    const p = createPlayer(id, nm, kind);
+    p.isBot = true; p.ai = true;
+    p.inPlay = false; p.spec = false;
+    const s = spawnPos(kind);
+    p.x = s.x; p.y = s.y || 0; p.z = s.z;
+    p.hasSmooth = false;
+    aiReset(p);
+    G.players.set(id, p);
+    roomSet(kind, idx, id, nm, true);
+    broadcast({ t: 'join', id: id, name: nm, team: kind, kills: 0, deaths: 0 });
+    addFeed(esc(nm) + ' 补位进入房间');
+    broadcastRoom();
+    setStatus('hostStatus', nm + ' 已补位 · 会走位、会对枪（困难档），重生规则与玩家一致', 'ok');
+    return p;
+  }
+
+  // 能不能看见 q：从自己的眼睛朝对方的头 / 胸 / 腰腹各打一条直线，任意一条第一个打中的是 q 就算「看见」
+  // （用直线不打抛物线：判断视线不该被弹道下坠二次干扰；三点采样避免只瞄胸口时被矮墙误挡）
+  function aiSees(p, q, dist) {
+    if (dist > AI_SKILL.seeRange) return false;
+    const ey = p.y + eyeOffset(p);
+    const qh = playerHeight(q);
+    const dx = q.x - p.x, dz = q.z - p.z;
+    const flat = Math.max(0.2, Math.hypot(dx, dz));
+    const yaw = Math.atan2(-dx, -dz);
+    const pts = [0.86, 0.60, 0.26];
+    for (let i = 0; i < pts.length; i++) {
+      const ty = q.y + qh * pts[i];
+      const dir = dirFrom(yaw, Math.atan2(ty - ey, flat));
+      const r = traceShotStraight(p, p.x, ey, p.z, dir, Math.hypot(flat, ty - ey) + 0.6, 0);
+      if (r.player === q) return true;
+    }
+    return false;
+  }
+
+  // 每 scanMs 一次：先找「眼睛看得见的」，看不见就听最近的枪声，再不行用队友报来的方位。
+  // 听得见/队友报的只给个大致位置（用来绕过去），不能直接开火——开火必须 aiVis 为真。
+  function aiScan(p, now) {
+    let best = 0, bestD = 1e9, vis = 0, visD = 1e9;
+    G.players.forEach(function (q) {
+      if (q === p || q.dead || !q.inPlay || q.spec || q.team === p.team) return;
+      const d = Math.hypot(q.x - p.x, q.z - p.z);
+      if (d < bestD) { bestD = d; best = q.id; }
+      if (d <= AI_SKILL.seeRange && aiSees(p, q, d)) { if (d < visD) { visD = d; vis = q.id; } }
+    });
+    const prev = p.aiTarget;
+    p.aiTarget = vis || best;
+    p.aiVis = !!vis;
+    if (vis && (prev !== vis || !p.aiSeeAt)) p.aiSeeAt = now;   // 刚看见 → 反应时间从这一刻算
+    if (!vis) p.aiSeeAt = 0;
+    if (vis) {
+      const q = G.players.get(vis);
+      if (q) p.aiSpot = { x: q.x, z: q.z, at: now, id: vis };   // 亲眼看到：记下来给队友用
+      p.aiInfo = p.aiSpot;
+      return;
+    }
+    // 听：对方 1.8 秒内开过枪，或者就在 6 米内跑动，方位大概知道（带 2 米误差，人耳也没那么准）
+    let hear = null;
+    G.players.forEach(function (q) {
+      if (q === p || q.dead || !q.inPlay || q.spec || q.team === p.team) return;
+      const d = Math.hypot(q.x - p.x, q.z - p.z);
+      if (d > 30) return;
+      if (!(q.lastFireAt && now - q.lastFireAt < 1800) && d > 6) return;
+      if (!hear || d < hear.d) hear = { d: d, x: q.x, z: q.z };
+    });
+    if (hear) p.aiHear = { x: hear.x + (Math.random() - 0.5) * 2, z: hear.z + (Math.random() - 0.5) * 2, at: now };
+    // 队友报点：900ms 内队友看见的敌人位置（README 式的「他刚在那边」）
+    let mate = null;
+    G.players.forEach(function (r) {
+      if (!r.ai || r === p || r.dead || !r.inPlay || r.team !== p.team || !r.aiSpot) return;
+      if (now - r.aiSpot.at > 900) return;
+      const d = Math.hypot(r.aiSpot.x - p.x, r.aiSpot.z - p.z);
+      if (!mate || d < mate.d) mate = { d: d, x: r.aiSpot.x, z: r.aiSpot.z };
+    });
+    const hFresh = p.aiHear && now - p.aiHear.at < 1800;
+    if (hFresh && (!mate || Math.hypot(p.aiHear.x - p.x, p.aiHear.z - p.z) < mate.d)) {
+      p.aiInfo = p.aiHear;
+    } else if (mate) {
+      p.aiInfo = { x: mate.x, z: mate.z, at: now };
+    } else {
+      p.aiInfo = null;
+    }
+  }  // 转身瞄准（带角速度上限，像人一样不是瞬间甩过去）
+  function aiAim(p, q) {
+    const ey = p.y + eyeOffset(p);
+    const dx = q.x - p.x, dz = q.z - p.z;
+    const flat = Math.max(0.4, Math.hypot(dx, dz));
+    const ty = q.y + playerHeight(q) * 0.62;
+    const yaw = Math.atan2(-dx, -dz);
+    const pitch = clamp(Math.atan2(ty - ey, flat), -1.1, 1.1);
+    let d = yaw - p.yaw;
+    while (d > Math.PI) d -= Math.PI * 2;
+    while (d < -Math.PI) d += Math.PI * 2;
+    const k = Math.min(1, AI_SKILL.turnRate * TICK);
+    p.yaw += d * k;
+    p.pitch += (pitch - p.pitch) * k;
+  }
+
+  /* 卡墙检测：每 stuckMs 看一次这期间挪了多远，几乎没动就朝一侧斜着走 detourMs。
+     没有寻路网格，靠这一招在墙角/门框上脱身，实测几张图都能自己绕出来。 */
+  function aiMoveGuard(p, now) {
+    if (!p.aiPosAt) { p.aiPosAt = now; p.aiPosX = p.x; p.aiPosZ = p.z; }
+    if (now - p.aiPosAt >= AI_SKILL.stuckMs) {
+      const moved = Math.hypot(p.x - p.aiPosX, p.z - p.aiPosZ);
+      if (moved < 0.4) { p.aiDetourUntil = now + AI_SKILL.detourMs; p.aiDetourSign = Math.random() < 0.5 ? -1 : 1; }
+      p.aiPosAt = now; p.aiPosX = p.x; p.aiPosZ = p.z;
+    }
+    return now < (p.aiDetourUntil || 0) ? p.aiDetourSign : 0;
+  }
+
+  function aiArea() {
+    const m = cfgGet().map;
+    if (m === 'station') return 42;
+    if (m === 'yard') return 22;
+    if (m === 'motel') return 17;
+    return 28;
+  }
+
+  /* ============ 简易网格导航（只给 AI 用，玩家物理完全不动） ============
+     1 米一格的占据栅格 + 8 邻域 BFS，最后用「这两点能不能直连」把锯齿拉直。
+     能不能站人沿用物理口径：比跨步台阶矮的算能踩过去，只在头顶的（门楣、横梁）不算挡路。
+     换图后 colliders 变了会自动重建。 */
+  const NAV_CELL = 0.6, NAV_HALF = 50;      // 空间站可行走地板到 ±47.9、闸点在 46.8，网格要盖得住；0.6m 才不至于把窄门封死
+  const NAV_N = Math.round((NAV_HALF * 2) / NAV_CELL);
+  const NAV_NEAR = 0.26;              // 判定时把格子向外扩一点，近似人体半径（太大会把 0.9m 的门洞整个封住）
+  let navBlock = null, navKey = '';
+  let navPrev = null, navSeen = null, navQueue = null;   // BFS 复用的缓冲，避免每次规划都新分配
+
+  function navBlockedAt(x, z) {
+    for (let i = 0; i < colliders.length; i++) {
+      const b = colliders[i];
+      if (b.off) continue;
+      if (b.max[1] <= STEPH) continue;        // 矮到能直接跨上去
+      if (b.min[1] >= PH * 0.9) continue;     // 只在头顶，不挡人
+      if (x + NAV_NEAR < b.min[0] || x - NAV_NEAR > b.max[0]) continue;
+      if (z + NAV_NEAR < b.min[2] || z - NAV_NEAR > b.max[2]) continue;
+      return true;
+    }
+    return false;
+  }
+
+  function navBuild() {
+    const c0 = colliders[0];
+    let offN = 0;             // 气闸/滑门滑开时 collider 会置 off，网格必须跟着重建，否则 AI 还当门关着
+    for (let i = 0; i < colliders.length; i++) if (colliders[i].off) offN++;
+    const key = cfgGet().map + '|' + colliders.length + '|' + offN + '|' + (c0 ? c0.min.join(',') + '/' + c0.max.join(',') : '');
+    if (navBlock && navKey === key) return;
+    navKey = key;
+    const n2 = NAV_N * NAV_N;
+    if (!navBlock || navBlock.length !== n2) navBlock = new Uint8Array(n2); else navBlock.fill(0);
+    /* 按碰撞盒反填格子：比「逐格拿 300 个盒子判一遍」快得多（0.6m 网格有 2.8 万格）。
+       判定口径和 navBlockedAt 完全一致：矮到能跨过去的不算挡、只在头顶的不算挡，
+       其余按人体半径外扩，格中心落进外扩范围的格子标成不可走。 */
+    for (let i = 0; i < colliders.length; i++) {
+      const b = colliders[i];
+      if (b.off) continue;
+      if (b.max[1] <= STEPH) continue;
+      if (b.min[1] >= PH * 0.9) continue;
+      const ix0 = Math.max(0, Math.ceil((b.min[0] - NAV_NEAR + NAV_HALF) / NAV_CELL - 0.5));
+      const ix1 = Math.min(NAV_N - 1, Math.floor((b.max[0] + NAV_NEAR + NAV_HALF) / NAV_CELL - 0.5));
+      const iz0 = Math.max(0, Math.ceil((b.min[2] - NAV_NEAR + NAV_HALF) / NAV_CELL - 0.5));
+      const iz1 = Math.min(NAV_N - 1, Math.floor((b.max[2] + NAV_NEAR + NAV_HALF) / NAV_CELL - 0.5));
+      if (ix0 > ix1 || iz0 > iz1) continue;
+      for (let iz = iz0; iz <= iz1; iz++) {
+        const row = iz * NAV_N;
+        for (let ix = ix0; ix <= ix1; ix++) navBlock[row + ix] = 1;
+      }
+    }
+  }
+  function navCell(v) { return Math.max(0, Math.min(NAV_N - 1, Math.floor((v + NAV_HALF) / NAV_CELL))); }
+  function navCenter(i) { return -NAV_HALF + (i + 0.5) * NAV_CELL; }
+
+  // 目标格被占（站在箱子顶、货台上）时退到附近最近的一个空网格
+  function navFreeNear(ix, iz) {
+    if (!navBlock[iz * NAV_N + ix]) return [ix, iz];
+    for (let r = 1; r <= 8; r++) {
+      for (let dz = -r; dz <= r; dz++) {
+        for (let dx = -r; dx <= r; dx++) {
+          if (Math.abs(dx) !== r && Math.abs(dz) !== r) continue;
+          const x = ix + dx, z = iz + dz;
+          if (x < 0 || z < 0 || x >= NAV_N || z >= NAV_N) continue;
+          if (!navBlock[z * NAV_N + x]) return [x, z];
+        }
+      }
+    }
+    return null;
+  }
+
+  function navWalkable(x0, z0, x1, z1) {
+    const d = Math.hypot(x1 - x0, z1 - z0);
+    const n = Math.max(1, Math.ceil(d / 0.4));
+    for (let k = 1; k <= n; k++) {
+      const t = k / n;
+      if (navBlockedAt(x0 + (x1 - x0) * t, z0 + (z1 - z0) * t)) return false;
+    }
+    return true;
+  }
+
+  // (sx,sz) → (tx,tz) 的折线；走不通返回 null（调用方退回「直走 + 卡墙绕行」）
+  function navRoute(sx, sz, tx, tz) {
+    navBuild();
+    const s = navFreeNear(navCell(sx), navCell(sz));
+    const t = navFreeNear(navCell(tx), navCell(tz));
+    if (!s || !t) return null;
+    const N2 = NAV_N * NAV_N;
+    const start = s[1] * NAV_N + s[0], goal = t[1] * NAV_N + t[0];
+    if (start === goal) return [{ x: tx, z: tz }];
+    if (!navPrev) {
+      navPrev = new Int32Array(N2); navSeen = new Uint8Array(N2); navQueue = new Int32Array(N2);
+    }
+    navPrev.fill(-1); navSeen.fill(0);
+    const prev = navPrev, seen = navSeen, q = navQueue;
+    let qh = 0, qt = 0, found = false;
+    q[qt++] = start; seen[start] = 1;
+    const DX = [1, -1, 0, 0, 1, 1, -1, -1], DZ = [0, 0, 1, -1, 1, -1, 1, -1];
+    while (qh < qt) {
+      const cur = q[qh++];
+      if (cur === goal) { found = true; break; }
+      const cx = cur % NAV_N, cz = (cur / NAV_N) | 0;
+      for (let k = 0; k < 8; k++) {
+        const nx = cx + DX[k], nz = cz + DZ[k];
+        if (nx < 0 || nz < 0 || nx >= NAV_N || nz >= NAV_N) continue;
+        const ni = nz * NAV_N + nx;
+        if (seen[ni] || navBlock[ni]) continue;
+        if (k >= 4 && (navBlock[cz * NAV_N + nx] || navBlock[nz * NAV_N + cx])) continue;   // 别贴着墙角斜穿
+        seen[ni] = 1; prev[ni] = cur; q[qt++] = ni;
+      }
+    }
+    if (!found) return null;
+    const raw = [];
+    let c = goal;
+    while (c !== start && c >= 0) { raw.push({ x: navCenter(c % NAV_N), z: navCenter((c / NAV_N) | 0) }); c = prev[c]; }
+    raw.reverse();
+    raw.push({ x: tx, z: tz });
+    // 拉直：从当前点往前找「能一条直线走通」的最远路点，把中间的锯齿全跳掉
+    const out = [];
+    let px = sx, pz = sz, i = 0;
+    while (i < raw.length) {
+      let j = raw.length - 1;
+      for (; j > i; j--) if (navWalkable(px, pz, raw[j].x, raw[j].z)) break;
+      out.push(raw[j]); px = raw[j].x; pz = raw[j].z; i = j + 1;
+    }
+    return out;
+  }
+
+  /* 目标那边走不过去（隔着没开的气闸、分属两个房间、上下楼层）时用：
+     从自己出发泛洪，找出「朝目标方向能走到的最靠近的一格」，回传这条折线。
+     这样 AI 会像真人一样先摸到门口/楼梯口/能看见的拐角，走不到就守着，
+     而不是贴着墙一直顶——那样看着就像隔着墙和对面干瞪眼。 */
+  function navRouteNear(sx, sz, tx, tz) {
+    navBuild();
+    const s = navFreeNear(navCell(sx), navCell(sz));
+    if (!s) return null;
+    const N2 = NAV_N * NAV_N;
+    if (!navPrev) { navPrev = new Int32Array(N2); navSeen = new Uint8Array(N2); navQueue = new Int32Array(N2); }
+    navPrev.fill(-1); navSeen.fill(0);
+    const prev = navPrev, seen = navSeen, q = navQueue;
+    const start = s[1] * NAV_N + s[0];
+    const gx = navCell(tx), gz = navCell(tz);
+    let qh = 0, qt = 0, best = start, bd = 1e9;
+    q[qt++] = start; seen[start] = 1;
+    const DX = [1, -1, 0, 0, 1, 1, -1, -1], DZ = [0, 0, 1, -1, 1, -1, 1, -1];
+    while (qh < qt) {
+      const cur = q[qh++];
+      const cx = cur % NAV_N, cz = (cur / NAV_N) | 0;
+      const d = Math.hypot(cx - gx, cz - gz);
+      if (d < bd) { bd = d; best = cur; if (d <= 1) break; }
+      for (let k = 0; k < 8; k++) {
+        const nx = cx + DX[k], nz = cz + DZ[k];
+        if (nx < 0 || nz < 0 || nx >= NAV_N || nz >= NAV_N) continue;
+        const ni = nz * NAV_N + nx;
+        if (seen[ni] || navBlock[ni]) continue;
+        if (k >= 4 && (navBlock[cz * NAV_N + nx] || navBlock[nz * NAV_N + cx])) continue;
+        seen[ni] = 1; prev[ni] = cur; q[qt++] = ni;
+      }
+    }
+    if (best === start) return { path: null, left: bd };
+    const raw = [];
+    let c = best;
+    while (c !== start && c >= 0) { raw.push({ x: navCenter(c % NAV_N), z: navCenter((c / NAV_N) | 0) }); c = prev[c]; }
+    raw.reverse();
+    const out = [];
+    let px = sx, pz = sz, i = 0;
+    while (i < raw.length) {
+      let j = raw.length - 1;
+      for (; j > i; j--) if (navWalkable(px, pz, raw[j].x, raw[j].z)) break;
+      out.push(raw[j]); px = raw[j].x; pz = raw[j].z; i = j + 1;
+    }
+    return { path: out, left: bd };
+  }
+  // 该重算路线了？路走完了、目标挪了 3 米以上、或者卡了太久（planMs×3）就重算。
+  // 规划失败也要退避一个 planMs：否则「目标那边根本走不到」时每帧都会跑一次全图 BFS。
+  function aiPlan(p, tx, tz, now) {
+    const g = p.aiPathGoal;
+    const alive = !!p.aiPath && p.aiPathI < p.aiPath.length;
+    const moved = !g || Math.hypot(g.x - tx, g.z - tz) > 3;
+    const expired = !p.aiPathHard || now >= p.aiPathHard;
+    if (alive && !moved && !expired) return;
+    if (!alive && !moved && p.aiPlanFailAt && now < p.aiPlanFailAt) return;
+    p.aiPathAt = now + AI_SKILL.planMs;
+    p.aiPathHard = now + AI_SKILL.planMs * 3;
+    p.aiPathGoal = { x: tx, z: tz };
+    p.aiPath = navRoute(p.x, p.z, tx, tz);
+    p.aiPathI = 0;
+    p.aiPlanFailAt = p.aiPath ? 0 : now + AI_SKILL.planMs;
+  }
+  // 沿路线走一步：转向当前路点并前进；路线走完返回 false
+  function aiWalk(p) {
+    if (!p.aiPath || p.aiPathI >= p.aiPath.length) return false;
+    const pt = p.aiPath[p.aiPathI];
+    const dx = pt.x - p.x, dz = pt.z - p.z;
+    if (Math.hypot(dx, dz) < 0.75) { p.aiPathI++; return p.aiPathI < p.aiPath.length; }
+    let d = Math.atan2(-dx, -dz) - p.yaw;
+    while (d > Math.PI) d -= Math.PI * 2;
+    while (d < -Math.PI) d += Math.PI * 2;
+    p.yaw += d * Math.min(1, AI_SKILL.turnRate * TICK);
+    p.pitch += (0 - p.pitch) * Math.min(1, 6 * TICK);
+    p.input.f = 1;
+    return true;
+  }
+
+  // 空间站开局八道气闸是关着的：AI 和真人一样先去拉闸点，闸全开后才进中央区对枪
+  function stAiLever(p, now) {
+    if (cfgGet().map !== 'station' || !ST_LEVERS.length || stOpen) return false;
+    const here = leverUnder(p);
+    if (here >= 0 && !stBroken[here] && !stOn[here]) { stPullLever(here, true); return true; }
+    // 选闸点 800ms 才重挑一次；但走路必须每帧都跑，否则一秒钟只走两帧就成原地蹭了
+    let best = (typeof p.aiLeverIdx === 'number') ? p.aiLeverIdx : -1;
+    if (now >= (p.aiLeverAt || 0) || best < 0 || best >= ST_LEVERS.length ||
+        stBroken[best] || stOn[best]) {
+      p.aiLeverAt = now + 800;
+      best = -1;
+      let bd = 1e9;
+      for (let k = 0; k < ST_LEVERS.length; k++) {
+        if (stBroken[k] || stOn[k]) continue;
+        const d = Math.hypot(ST_LEVERS[k].sx - p.x, ST_LEVERS[k].sz - p.z);
+        if (d < bd) { bd = d; best = k; }
+      }
+      p.aiLeverIdx = best;
+    }
+    if (best < 0) return false;                         // 能拉的都拉完了还开不了：交回正常作战
+    const L = ST_LEVERS[best], inp = p.input;
+    if (now < (p.aiLeverGiveAt || 0)) return false;     // 刚判定过「到闸点没路」，别反复重算 BFS
+    aiPlan(p, L.sx, L.sz, now);
+    if (!p.aiPath || !p.aiPath.length) {
+      // 到闸点根本没路：说明自己被困在一个还没开门的气闸舱里（大厅内重生就会这样），
+      // 只能像真人一样等外面把闸拉了；原地顶墙只会抖，退回去正常作战/巡逻，4 秒再试一次。
+      p.aiLeverIdx = -1; p.aiLeverGiveAt = now + 4000;
+      return false;
+    }
+    if (aiWalk(p)) return true;                         // 有路线就沿路线跑到闸点前
+    let d = Math.atan2(-(L.sx - p.x), -(L.sz - p.z)) - p.yaw;
+    while (d > Math.PI) d -= Math.PI * 2;
+    while (d < -Math.PI) d += Math.PI * 2;
+    p.yaw += d * Math.min(1, AI_SKILL.turnRate * TICK);
+    p.pitch += (0 - p.pitch) * Math.min(1, 6 * TICK);
+    inp.f = 1;
+    const g = aiMoveGuard(p, now);
+    if (g) { if (g > 0) inp.r = 1; else inp.l = 1; }
+    return true;
+  }
+
+  function aiReload(p, now) {
+    const w = WEAPONS[p.weapon];
+    if (!w || w.melee || p.reloading) return;
+    const need = w.magSize - (p.mag[w.id] || 0);
+    const have = p.reserve[w.id] || 0;
+    if (have <= 0) {
+      // 步枪彻底打空：换手枪接着打（真人也会这么干）
+      const pi = WI.usp;
+      if (pi != null && p.slots[2] === 'usp') { p.weapon = pi; p.nextShot = 0; p.aiBurst = 0; }
+      return;
+    }
+    p.reloading = true;
+    p.reloadNeed = Math.min(need, have);
+    p.reloadShell = isShellGun(w);
+    p.reloadShellIn = 0;
+    p.reloadDur = p.reloadShell ? shellLoadTime(w) : w.reload;
+    p.reloadEnd = now + p.reloadDur * 1000;
+    p.aiBurst = 0;
+  }
+
+  // 开火：反应时间 + 准心对上 + 点射节奏 + 弹药 四个闸门都过才扣扳机。
+  // 节奏全部按手里的枪来：狙击一发一停、机枪长点、手枪短点、霰弹贴近就喷，
+  // 移动中与站定/蹲下的抖动也不一样（站定最准，跑动最飘）。
+  // 小刀（以及任何近战武器）：贴到 2m 内、朝向大致对准就出刀。
+  // 真人出刀是「先按准星做一次直线判定，再试准星周围一小片扇形，最后只结算一次」，
+  // AI 在主机侧跑，直接照这个顺序来，保证刀和真人是同一套判定、同一份伤害。
+  function aiMelee(p, q, dist, now) {
+    const wi = WI.knife, w = WEAPONS[wi];
+    if (!w) return;
+    if (now < (p.nextShot || 0)) return;                  // 与射击共用冷却，不能连点刷伤害
+    if (dist > w.range * 0.95) return;                    // 够不到：压上去是 aiFight 的事
+    const ey = p.y + eyeOffset(p);
+    const flat = Math.max(0.4, Math.hypot(q.x - p.x, q.z - p.z));
+    const wantYaw = Math.atan2(-(q.x - p.x), -(q.z - p.z));
+    const wantPitch = Math.atan2((q.y + playerHeight(q) * 0.62) - ey, flat);
+    let dy = wantYaw - p.yaw;
+    while (dy > Math.PI) dy -= Math.PI * 2;
+    while (dy < -Math.PI) dy += Math.PI * 2;
+    if (Math.abs(dy) > 0.3 || Math.abs(wantPitch - p.pitch) > 0.35) return;   // 先转到大致对着人
+    p.nextShot = now + 60000 / w.rpm;
+    const dir = dirFrom(p.yaw, p.pitch);
+    let mres = traceShot(p, p.x, ey, p.z, dir, w.range, 0);
+    if (!mres.player) {
+      const offs = [[0.11, 0], [-0.11, 0], [0, 0.10], [0, -0.10], [0.08, 0.08], [-0.08, -0.08]];
+      for (let oi = 0; oi < offs.length; oi++) {
+        const d2 = dirFrom(p.yaw + offs[oi][0], clamp(p.pitch + offs[oi][1], -1.5, 1.5));
+        const r2 = traceShot(p, p.x, ey, p.z, d2, w.range, 0);
+        if (r2.player) { mres = r2; break; }
+      }
+    }
+    const seq = (p.fireSeq = (p.fireSeq || 0) + 1);
+    const fr = hostFire(p, p.yaw, p.pitch, wi, true, seq, [p.x, ey, p.z], 1, 0);
+    if (mres.player && !(fr && fr.vid) && !mres.player.dead) {
+      applyDamage(p, mres.player, wi, mres.zone ? mres.zone.m : 1, !!mres.head,
+        mres.zone ? mres.zone.n : 'chest', 1);
+    }
+  }
+  function aiShoot(p, q, dist, now) {
+    if (!p.aiSeeAt) return;
+    const w = WEAPONS[p.weapon];
+    if (!w) return;
+    if (w.melee) { if (p.aiSeeAt) aiMelee(p, q, dist, now); return; }   // 刀：不射击，改成贴上去砍
+    const g = aiGun(w);
+    if (now - p.aiSeeAt < g.react) return;
+    if (dist > g.fire) return;
+    const ey = p.y + eyeOffset(p);
+    const dx = q.x - p.x, dz = q.z - p.z;
+    const flat = Math.max(0.4, Math.hypot(dx, dz));
+    const wantYaw = Math.atan2(-dx, -dz);
+    const wantPitch = Math.atan2((q.y + playerHeight(q) * 0.62) - ey, flat);
+    let dy = wantYaw - p.yaw;
+    while (dy > Math.PI) dy -= Math.PI * 2;
+    while (dy < -Math.PI) dy += Math.PI * 2;
+    const tol = g.hold ? 0.035 : 0.06;
+    if (Math.abs(dy) > tol || Math.abs(wantPitch - p.pitch) > tol) return;    // 还没转到位
+    if (now < (p.aiPauseUntil || 0)) return;                                  // 点射之间的停顿
+    if ((p.aiBurst || 0) >= (p.aiBurstMax || g.bMax)) {
+      p.aiBurst = 0;
+      p.aiBurstMax = g.bMin + Math.floor(Math.random() * (g.bMax - g.bMin + 1));
+      p.aiPauseUntil = now + g.pause + Math.random() * 130;
+      return;
+    }
+    const mag = p.mag[w.id] || 0;
+    if (mag <= 0) { aiReload(p, now); return; }
+    if (now < (p.nextShot || 0) - 6) return;                                  // 射速冷却
+    p.mag[w.id] = mag - 1;
+    p.aiBurst = (p.aiBurst || 0) + 1;
+    const moving = (p.input.f || p.input.b || p.input.l || p.input.r) ? 1.7 : 1;
+    const e = g.err * moving * (p.input.crouch ? 0.7 : 1);
+    hostFire(p, p.yaw + (Math.random() - 0.5) * 2 * e, p.pitch + (Math.random() - 0.5) * 2 * e, p.weapon, false);
+  }
+  // 太远要压上：优先沿网格路线走（绕墙、绕箱子、借掩体），而不是朝敌人直线插过去
+  function aiPush(p, q, now) {
+    aiPlan(p, q.x, q.z, now);
+    if (p.aiPath && p.aiPathI < p.aiPath.length && aiWalk(p)) return true;
+    return false;
+  }
+
+  // 看得见：按手里的枪决定「压上 / 站定 / 拉开 / 侧移」，不再是所有人一套距离
+  function aiFight(p, q, dist, now) {
+    const inp = p.input;
+    const g = aiGun(WEAPONS[p.weapon]);
+    aiAim(p, q);
+    if (WEAPONS[p.weapon] && WEAPONS[p.weapon].melee) {
+      inp.f = dist > 1.3 ? 1 : 0;     // 持刀：一路贴上去，贴到 1.3m 停住挥砍，别把对方顶着推走
+      aiShoot(p, q, dist, now);
+      return;
+    }
+    const s = aiMoveGuard(p, now);
+    if (dist > g.far) {
+      if (!aiPush(p, q, now)) {                       // 有路线就沿路线压上
+        inp.f = 1;                                    // 路线不通才直走，并靠卡墙检测斜着绕
+        if (s) { if (s > 0) inp.r = 1; else inp.l = 1; }
+      }
+    } else if (dist < g.near && !g.rush) {
+      inp.b = 1;                                      // 长枪被贴脸：边退边打，不站着挨喷
+      if (s) { if (s > 0) inp.l = 1; else inp.r = 1; }
+    } else if (g.hold) {
+      inp.crouch = 1;                                 // 狙击/连狙：站定架枪，不胡乱横移
+      if (dist > g.far * 0.9) inp.f = 1;
+    } else {
+      if (!p.aiStrafeAt || now >= p.aiStrafeAt) {
+        p.aiStrafeAt = now + AI_SKILL.strafeMs * (0.7 + Math.random() * 0.6);
+        p.aiStrafeSign = Math.random() < 0.5 ? -1 : 1;
+      }
+      if (p.aiStrafeSign > 0) inp.r = 1; else inp.l = 1;
+    }
+    if (!p.aiCrouchDecideAt || now >= p.aiCrouchDecideAt) {
+      p.aiCrouchDecideAt = now + 1400;
+      p.aiCrouchUntil = (dist > g.near * 2 && Math.random() < g.crouch) ? now + 900 : 0;
+    }
+    if (now < (p.aiCrouchUntil || 0)) inp.crouch = 1;
+    aiShoot(p, q, dist, now);
+  }
+  // 看不见人：朝「最后知道的方位」压过去——亲眼看到的、队友报的、或者刚才那声枪响。
+  // 路线走不通（隔着没开的气闸、两个房间、上下层）就先摸到朝那边能到的最靠近的一格守着，
+  // 门一开网格重建就接着走。贴着墙一直顶，就是玩家看到的「隔墙相望」。
+  function aiChase(p, q, now) {
+    const inp = p.input;
+    const tx = p.aiInfo ? p.aiInfo.x : q.x;
+    const tz = p.aiInfo ? p.aiInfo.z : q.z;
+    aiPlan(p, tx, tz, now);
+    if (p.aiPath && p.aiPathI < p.aiPath.length && aiWalk(p)) return;
+    if (!p.aiNearPath || now >= (p.aiNearAt || 0)) {
+      p.aiNearAt = now + AI_SKILL.planMs * 2;
+      const nr = navRouteNear(p.x, p.z, tx, tz);
+      p.aiNearPath = (nr && nr.path && nr.path.length) ? nr.path : null;
+      p.aiNearLeft = nr ? nr.left : 99;
+      p.aiNearI = 0;
+    }
+    if (p.aiNearPath && p.aiNearI < p.aiNearPath.length) {
+      const pt = p.aiNearPath[p.aiNearI];
+      const dx = pt.x - p.x, dz = pt.z - p.z;
+      if (Math.hypot(dx, dz) < 0.75) { p.aiNearI++; }
+      else {
+        let d = Math.atan2(-dx, -dz) - p.yaw;
+        while (d > Math.PI) d -= Math.PI * 2;
+        while (d < -Math.PI) d += Math.PI * 2;
+        p.yaw += d * Math.min(1, AI_SKILL.turnRate * TICK);
+        p.pitch += (0 - p.pitch) * Math.min(1, 6 * TICK);
+        inp.f = 1;
+        return;
+      }
+    }
+    // 能到的都到过了：朝目标方向「摸路」——随机偏开一个角度走一小段，摸门、摸楼梯口、摸拐角。
+    // 真人找不到路时也是这么左右试，站在墙前不动就成了玩家说的「隔墙相望」。
+    const dNow = Math.hypot(tx - p.x, tz - p.z);
+    if (!p.aiProbeAt || now >= p.aiProbeAt) {
+      p.aiProbeAt = now + 1300;
+      if (dNow < (p.aiProbeBest || 1e9) - 0.8) { p.aiProbeFail = 0; } else { p.aiProbeFail = (p.aiProbeFail || 0) + 1; }
+      p.aiProbeBest = Math.min(p.aiProbeBest || 1e9, dNow);
+      const spread = 0.7 + Math.min(1.1, (p.aiProbeFail || 0) * 0.35);   // 越摸不到，偏得越开
+      p.aiProbeYaw = Math.atan2(-(tx - p.x), -(tz - p.z)) + (Math.random() < 0.5 ? -1 : 1) * spread;
+      p.aiProbeUntil = now + 650;
+    }
+    if (now < (p.aiProbeUntil || 0)) {
+      let dp = p.aiProbeYaw - p.yaw;
+      while (dp > Math.PI) dp -= Math.PI * 2;
+      while (dp < -Math.PI) dp += Math.PI * 2;
+      p.yaw += dp * Math.min(1, AI_SKILL.turnRate * TICK);
+      p.pitch += (0 - p.pitch) * Math.min(1, 6 * TICK);
+      inp.f = 1;
+      p.aiPath = null; p.aiPathI = 0;
+      return;
+    }
+    aiAim(p, q);
+    p.aiPath = null; p.aiPathI = 0;
+  }
+  // 没有明确目标（单机打靶 / 目标一时到不了）：在场里巡逻，但只挑「真的能走到」的点。
+  // 隔着墙、隔着楼板的点会让 AI 顶着墙原地磨——那就是玩家说的「卡在房间里不出来」。
+  function aiWander(p, now) {
+    const inp = p.input;
+    const c = aiArea();
+    const need = !p.aiWander || now >= (p.aiWanderUntil || 0) ||
+      Math.hypot(p.aiWander.x - p.x, p.aiWander.z - p.z) < 1.5;
+    if (need) {
+      let pt = null, rt = null;
+      for (let k = 0; k < 6 && !pt; k++) {
+        const a = Math.random() * Math.PI * 2, r = 6 + Math.random() * 14;
+        const x = clamp(p.x + Math.cos(a) * r, -c, c), z = clamp(p.z + Math.sin(a) * r, -c, c);
+        const route = navRoute(p.x, p.z, x, z);
+        if (route && route.length) { pt = { x: x, z: z }; rt = route; }
+      }
+      if (!pt) {
+        const nr = navRouteNear(p.x, p.z, p.x + (Math.random() - 0.5) * 18, p.z + (Math.random() - 0.5) * 18);
+        if (nr && nr.path && nr.path.length) { rt = nr.path; pt = rt[rt.length - 1]; }
+      }
+      p.aiWander = pt || p.aiWander || { x: p.x, z: p.z };
+      p.aiWanderUntil = now + 4500;
+      p.aiPath = rt || null; p.aiPathI = 0; p.aiPathAt = now;
+      p.aiPathGoal = pt ? { x: pt.x, z: pt.z } : null;
+      p.aiPathHard = now + AI_SKILL.planMs * 3;
+    }
+    if (p.aiPath && p.aiPathI < p.aiPath.length && aiWalk(p)) return;
+    const dx = p.aiWander.x - p.x, dz = p.aiWander.z - p.z;
+    if (Math.hypot(dx, dz) < 0.6) { p.aiWanderUntil = 0; p.aiPath = null; return; }
+    let d = Math.atan2(-dx, -dz) - p.yaw;
+    while (d > Math.PI) d -= Math.PI * 2;
+    while (d < -Math.PI) d += Math.PI * 2;
+    p.yaw += d * Math.min(1, AI_SKILL.turnRate * TICK);
+    p.pitch += (0 - p.pitch) * Math.min(1, 6 * TICK);
+    inp.f = 1;
+    const s = aiMoveGuard(p, now);
+    if (s) { if (s > 0) inp.r = 1; else inp.l = 1; }
+  }
+  // 每 tick 的 AI 主循环：物理之前把这一帧的输入写好，剩下交给 stepPhysics / hostFire
+  // 通用防卡死：AI 有移动指令却几乎不动（顶着门框、柱脚、舱壁），就沿墙侧向滑一小段，
+  // 并把走不动的路线作废重算。没有这个，任何一张图的走廊拐角都可能把它黏住。
+  function aiUnstick(p, now) {
+    const inp = p.input;
+    if (!inp) return;
+    if (now < (p.aiSlideUntil || 0)) {                 // 正在侧滑：保留前进，同时贴墙侧移
+      inp.f = 1;
+      if (p.aiSlideSign > 0) { inp.r = 1; inp.l = 0; } else { inp.l = 1; inp.r = 0; }
+      return;
+    }
+    if (!(inp.f || inp.b || inp.l || inp.r)) { p.aiStuckAt = 0; return; }
+    if (!p.aiStuckAt) { p.aiStuckAt = now; p.aiPosX = p.x; p.aiPosZ = p.z; return; }
+    if (now - p.aiStuckAt < 1000) return;
+    const moved = Math.hypot(p.x - p.aiPosX, p.z - p.aiPosZ);
+    p.aiStuckAt = now; p.aiPosX = p.x; p.aiPosZ = p.z;
+    if (moved > 0.6) return;                           // 1 秒走了 0.6 米以上，没卡
+    p.aiSlideUntil = now + 650;
+    p.aiSlideSign = (Math.random() < 0.5) ? 1 : -1;
+    p.aiPath = null; p.aiPathAt = 0; p.aiLeverIdx = -1; // 撞住了：路线与闸点选择都作废
+  }
+
+  function aiTick(p, now) {
+    if (!p.ai || p.dead || !p.inPlay || p.spec) return;
+    const inp = p.input;
+    if (!inp) return;
+    inp.f = 0; inp.b = 0; inp.l = 0; inp.r = 0; inp.jump = 0; inp.crouch = 0; inp.walk = 0;
+    if (p.reloading) return;                        // 换弹时站住不动
+    const w = WEAPONS[p.weapon];
+    if (!w || w.melee) aiEquip(p);
+    if (!p.aiScanAt || now >= p.aiScanAt) { p.aiScanAt = now + AI_SKILL.scanMs; aiScan(p, now); }
+    const q = p.aiTarget ? G.players.get(p.aiTarget) : null;
+    if (!q || q.dead || !q.inPlay || q.spec || q.team === p.team) {
+      p.aiTarget = 0; p.aiVis = false; p.aiSeeAt = 0;
+      aiWander(p, now);
+      aiUnstick(p, now);
+      return;
+    }
+    const dist = Math.hypot(q.x - p.x, q.z - p.z);
+    // 空间站气闸没开：看得见人就先打，看不见就先去拉闸
+    if (!p.aiVis && stAiLever(p, now)) { aiUnstick(p, now); return; }
+    if (p.aiVis) aiFight(p, q, dist, now); else aiChase(p, q, now);
+    aiUnstick(p, now);
+  }
+
+  // 房间卡片里的机器人操作条：挂在「开始对局」按钮上方，只有房主看得见
+  function botBarBox() {
+    let el = document.getElementById('botBar');
+    if (el) return el;
+    const host = $('cardHost');
+    if (!host) return null;
+    el = document.createElement('div');
+    el.id = 'botBar';
+    el.style.cssText = 'margin:10px 0 6px;padding:9px 11px;border-radius:11px;display:flex;flex-wrap:wrap;'
+      + 'gap:8px;align-items:center;background:rgba(230,178,60,.09);border:1px solid rgba(230,178,60,.32);';
+    const be = host.querySelector('#btnEnter');
+    if (be && be.parentNode) be.parentNode.insertBefore(el, be);
+    else host.appendChild(el);
+    return el;
+  }
+
+  function renderBotBar() {
+    const box = botBarBox();
+    if (!box) return;
+    if (!G.isHost) { box.style.display = 'none'; return; }
+    box.style.display = '';
+    let h = '<div style="flex:1 1 100%;font-size:12px;line-height:1.5;color:#d6c482;letter-spacing:.4px;">'
+      + 'bot 补位：站桩不动、不开火，被击杀后和玩家一样 3 秒复活<br>'
+      + '机器人补位：会走位、会对枪（困难档），重生规则与玩家一致</div>';
+    h += '<button class="btn mini" type="button" data-act="add">+ bot补位</button>';
+    h += '<button class="btn mini" type="button" data-act="ai">+ 机器人补位</button>';
+    box.innerHTML = h;
+    Array.prototype.forEach.call(box.querySelectorAll('button'), function (b) {
+      b.onclick = function () {
+        const act = b.getAttribute('data-act');
+        if (act === 'add') hostAddBot();
+        else if (act === 'ai') hostAddAiBot();
+        renderLobby();
+      };
+    });
+  }
+
   // 被踢的客户端：断开、清空房间状态、回主菜单并说明原因
   function kickedOut(name) {
     Net.leaving = true;      // 阻止自动重连
@@ -10652,6 +11555,7 @@ window.SFX_DATA = {
       });
     });
     renderSlotAct();
+    renderBotBar();
     renderCfg();
     updateRoomNameUI();
     const pos = roomOfId(G.localId);
@@ -10833,6 +11737,9 @@ window.SFX_DATA = {
       }
     }
     p.netGone = 0;                 // 撤销「掉线保留」标记
+    // 掉线前本来就在场上：座位、坐标、血量都还在，直接把 inPlay 恢复回去，
+    // 下面这条 start 会把当前位置一并下发，客户端原地接管（不重生、不回出生点）
+    if (p.wasInPlay && G.started && !p.spec) p.inPlay = true;
     conn.pid = p.id;
     conn.lastAt = performance.now();
     try {
@@ -10842,7 +11749,7 @@ window.SFX_DATA = {
         room: roomPayload(), re: 1
       });
     } catch (e) { }
-    if (G.started && p.inPlay) sendToPid(p.id, startMsg(p.spec ? 1 : 0, p.team));
+    if (G.started && p.inPlay) sendToPid(p.id, startMsg(p.spec ? 1 : 0, p.team, p));
     broadcastRoom();
     addFeed(esc(p.name) + ' 重新连上了');
   }
@@ -10950,6 +11857,9 @@ window.SFX_DATA = {
       if (typeof msg.pitch === 'number') p.pitch = clamp(msg.pitch, -1.55, 1.55);
       if (typeof msg.w === 'number' && WEAPONS[msg.w]) p.weapon = msg.w;
     } else if (msg.t === 'fire') {
+      // 客户端在逐发装填中扣扳机打断了装填：主机这边的同一个玩家也要停手，
+      // 否则客户端已经开火，主机还在后台一发一发往弹仓里塞，两边弹药数会越走越远
+      if (p.reloading && p.reloadShell) cancelReload(p);
       const wi = (typeof msg.w === 'number' && WEAPONS[msg.w]) ? msg.w : p.weapon;
       // 客户端上报它开火那一刻用的散布（含连发累积/移动/腾空/开镜/蹲），主机沿用同一值算弹道，
       // 这样主机判定的落点与客户端画出的曳光、本地预测完全一致；缺失或越界则回退主机自算
@@ -11032,6 +11942,7 @@ window.SFX_DATA = {
     const w = WEAPONS[widx];
     if (!w) return null;
     const now = performance.now();
+    p.lastFireAt = now;
     const gap = weaponGap(w, p.scoped);              // CS 1.6 单发间隔（主机本机开镜时按 scopedRpm）
     const burstN = w.burst || 3;
     const cool = w.burstCool || (gap * burstN);      // 三连发整组周期（Glock 500ms / FAMAS 550ms）
@@ -11083,7 +11994,7 @@ window.SFX_DATA = {
     // 序号也用客户端上报的 fireSeq，保证射出的方向与客户端画出的弹道完全一致。
     // 房主本机开火：调用方已在后坐力递增之前算好这一发的散布（与本地预测/曳光同一份），直接沿用；
     // 远端玩家：由主机按上报的散布值（或当前状态）算，保证三方落点一致
-    const spread = (typeof preSpread === 'number' && isFinite(preSpread)) ? preSpread : currentSpread(p, w);
+    const spread = (typeof preSpread === 'number' && isFinite(preSpread)) ? preSpread : fireSpread(p, w);
     const spSeq = (typeof seq === 'number') ? seq : (p.shotCount || 0);
     const nPel0 = w.pellets || 1;
     const dir = (nPel0 > 1) ? pelletDir(aimYaw, aimPitch, spread, spSeq, 0, nPel0) : spreadDir(aimYaw, aimPitch, spread, spSeq);
@@ -11228,7 +12139,9 @@ window.SFX_DATA = {
     // 距离衰减按 CS 1.6 原版来：每 500 单位（1 单位 = 1 英寸 = 2.54 厘米，即 12.7 米）乘一次 rmod
     const dist = Math.hypot(victim.x - shooter.x, victim.z - shooter.z);
     let dmg = w.dmg * zoneMult * (wallMul || 1);
-    dmg *= Math.pow(w.rmod, dist / 12.7);
+    // 霰弹枪按 CS 1.6 FireBuckshots：每颗弹丸伤害 = 20 × (1 − 距离/最大射程)，线性衰减到射程末端归零
+    if (w.falloff) dmg *= Math.max(0, 1 - dist / w.falloff);
+    else dmg *= Math.pow(w.rmod, dist / 12.7);
 
     const helmetBefore = hasHelmet(victim);
     // 身体（胸 / 腹）只要有甲就吃减免；头只在「有头盔且有护甲」时吃；腿始终裸装
@@ -11619,7 +12532,9 @@ window.SFX_DATA = {
     G.players.forEach(function (p) {
       if (!p.inPlay || p.spec) return;      // 大厅/观战的人不参与物理
       // 换弹完成
-      if (p.reloading && G.dbgReloadK == null && now >= p.reloadEnd) finishReload(p);
+      if (p.reloading && G.dbgReloadK == null && now >= p.reloadEnd) {
+        if (p.reloadShell) shellReloadStep(p, now); else finishReload(p);
+      }
       if (p.dead) {
         if (now - p.deadAt > 3000) {
           respawnPlayer(p);
@@ -11630,11 +12545,62 @@ window.SFX_DATA = {
         }
         return;
       }
+      if (p.ai) aiTick(p, now);              // AI 先写好这一帧的移动/瞄准/开火
       stepPhysics(p, TICK);
     });
 
     // 拾取判定
     checkPickups(now);
+  }
+
+  /* 逐发装填推进：到点塞一发，弹药立刻 +1；塞满弹仓或备弹见底就收手。
+     一帧里可能跨过好几个装填节拍（掉帧 / 切后台回来），所以用循环补齐。 */
+  function shellReloadStep(p, now) {
+    const w = WEAPONS[p.weapon];
+    if (!w || !isShellGun(w)) { p.reloadShell = false; finishReload(p); return true; }
+    const id = w.id;
+    for (let guard = 0; guard < 32; guard++) {
+      if (!p.reloading) break;
+      if ((p.mag[id] || 0) >= w.magSize) { endShellReload(p); break; }
+      if ((p.reserve[id] || 0) <= 0) { endShellReload(p); break; }
+      if (now < p.reloadEnd) break;
+      p.mag[id] = (p.mag[id] || 0) + 1;
+      p.reserve[id] = (p.reserve[id] || 0) - 1;
+      p.reloadShellIn = (p.reloadShellIn || 0) + 1;
+      p.shellInAt = now;
+      if (p === local) Snd.shellIn(id, p.reloadShellIn);
+      if ((p.mag[id] || 0) >= w.magSize || (p.reserve[id] || 0) <= 0) { endShellReload(p); break; }
+      p.reloadEnd += p.reloadDur * 1000;
+    }
+    return true;
+  }
+
+  function endShellReload(p) {
+    p.reloading = false;
+    p.reloadShell = false;
+    p.reloadNeed = 0;
+    p.reloadDur = 0;
+  }
+
+  /* 装填被打断（开火 / 换枪 / 死亡）：已经塞进去的子弹留在弹仓里，不退回 */
+  function cancelReload(p) {
+    p.reloading = false;
+    p.reloadShell = false;
+    p.reloadNeed = 0;
+    p.reloadDur = 0;
+    p.reloadEnd = 0;
+  }
+
+  /* 逐发装填中扣扳机：已经塞进至少一发就立刻打断装填开火（CS 1.6 行为）；
+     一发都还没进去时扣扳机没有反应。整匣更换的枪不参与。 */
+  function tryShellInterrupt() {
+    if (!local || !local.reloading || !local.reloadShell) return false;
+    if ((local.reloadShellIn || 0) < 1) return false;
+    const w = WEAPONS[local.weapon];
+    if (!w || !isShellGun(w)) return false;
+    if ((local.mag[w.id] || 0) <= 0) return false;
+    cancelReload(local);
+    return true;
   }
 
   function finishReload(p) {
@@ -11735,6 +12701,7 @@ window.SFX_DATA = {
       }
       G.players.forEach(function (p) {
         if (p.dead || !p.inPlay || p.spec || !it.active) return;
+        if (p.isBot) return;                 // 机器人不拾取：否则会站着把出生点旁的血包/枪自动吸走
         const dx = p.x - it.x, dz = p.z - it.z, dy = p.y - it.y;
         if (dx * dx + dz * dz > 1.4 * 1.4) return;
         if (Math.abs(dy) > 1.6) return;
@@ -12056,10 +13023,11 @@ window.SFX_DATA = {
         if (msg.team === 'T' || msg.team === 'CT') local.team = msg.team;
       }
       // 中途加入的人：G.started 会被大厅同步成 true，不能再拿它判断"是否已经进过场"
-      if (G.mode !== 'playing') { startGame(false); resetPickups(); return; }
+      if (G.mode !== 'playing') { startGame(false); resetPickups(); applyRejoinState(msg); return; }
       // 已经在打：从观战切回场上；万一场景建错了图，顺手重建
       if (msg.map && G.worldMap !== msg.map) rebuildInPlace();
       localSetSpectate(false);
+      applyRejoinState(msg);
       return;
     }
 
@@ -12604,7 +13572,7 @@ window.SFX_DATA = {
   // 触屏灵敏度补偿：宽屏手机转一屏约等于桌面端同样的角度
   const TOUCH_SENS_BOOST = Math.max(1, Math.min(2.6, 1440 / Math.max(360, innerWidth)));
   let EDIT = false;   // 移动端键位编辑模式
-  const APP_VER = '1.21.21';   // 显示在菜单/设置里，改包时一起改
+  const APP_VER = '1.21.27';   // 显示在菜单/设置里，改包时一起改
   let TOUCH_DEAD = 0.28;     // 摇杆死区（半径比例），可在按键布局里调
   let TOUCH_RESET = null;    // 由 initTouchLayout 注入：恢复默认按键布局
   const IS_TOUCH = (navigator.maxTouchPoints || 0) > 0 &&
@@ -12783,12 +13751,17 @@ window.SFX_DATA = {
     local.scopeLockUntil = 0;
     local.reloading = true;
     local.burstLeft = 0; local.burstNextAt = 0;   // 换弹打断未打完的三连发
-    /* R8 左轮逐发压弹：要装几发就走几发的时间（满 8 发正好等于武器表里的 3.6s），其他枪仍按武器表 */
+    /* R8 左轮逐发压弹：要装几发就走几发的时间（满 8 发正好等于武器表里的 3.6s），其他枪仍按武器表。
+       管式霰弹枪同样是逐发：这里的 reloadDur 记的是「一发」的时间，装满由 shellReloadStep 循环推进。 */
     const needR = Math.max(1, Math.min(w.magSize - (local.mag[w.id] || 0), local.reserve[w.id] || 0));
     local.reloadNeed = needR;
-    local.reloadDur = (w.id === 'r8') ? r8ReloadTime(needR) : w.reload;
+    local.reloadShell = isShellGun(w);
+    local.reloadShellIn = 0;
+    local.shellInAt = 0;
+    if (local.reloadShell) local.reloadDur = shellLoadTime(w);
+    else local.reloadDur = (w.id === 'r8') ? r8ReloadTime(needR) : w.reload;
     local.reloadEnd = performance.now() + local.reloadDur * 1000;
-    Snd.reload(w.id);
+    if (local.reloadShell) Snd.shellOpen(w.id); else Snd.reload(w.id);
   }
 
   // 弹匣打空（0/?）自动换弹：不等玩家再按一次 R，也不等下一次空击
@@ -12833,6 +13806,8 @@ window.SFX_DATA = {
     const prev = local.weapon;
     local.weapon = idx;
     local.reloading = false;
+    local.reloadShell = false;
+    local.reloadShellIn = 0;
     local.burstLeft = 0; local.burstNextAt = 0;   // 切枪/换弹打断未打完的三连发
     local.scopeLockUntil = 0;
     setScope(false);
@@ -12861,6 +13836,12 @@ window.SFX_DATA = {
     const crouchK = p.input.crouch ? 0.6 : 1;
     const scopeK = p.scoped ? 0.55 : 1;   // 开镜略微收敛散布
     return (w.spread + (moving ? w.moveSpread : 0) + air + (p.bloom || 0)) * crouchK * scopeK;
+  }
+  // 实际开火用的散布：霰弹枪站立不动时完全无散射（弹丸打在准心同一点），
+  // 跑动 / 跳跃 / 腾空时才按范围散布；其他枪种照旧。
+  function fireSpread(p, w) {
+    if ((w.pellets || 1) > 1 && p.onGround && !isMoving(p)) return 0;
+    return currentSpread(p, w);
   }
 
   // 第一人称枪口在摄像机空间的位置 → 世界坐标（弹道从这里出去）
@@ -12895,7 +13876,8 @@ window.SFX_DATA = {
      FAMAS 三发在 0 / 50 / 150ms，下一组从首发时刻起 550ms。
      每一发各自扣弹、各自播枪声 / 枪口火光 / 后坐力 / 弹道与伤害判定。 */
   function tripleFire() {
-    if (!local || local.dead || local.reloading || G.spectate) return false;
+    if (!local || local.dead || G.spectate) return false;
+    if (local.reloading && !tryShellInterrupt()) return false;
     const w = WEAPONS[local.weapon];
     if (!w || !w.burst) return false;
     const now = performance.now();
@@ -12950,7 +13932,8 @@ window.SFX_DATA = {
   }
 
   function localFire(forced, quiet, burstRound) {
-    if (!local || local.dead || local.reloading || G.spectate) return;
+    if (!local || local.dead || G.spectate) return;
+    if (local.reloading && !tryShellInterrupt()) return;
     const now = performance.now();
     const w = WEAPONS[local.weapon];
     // burstRound=true 是三连发里被补射的第 2/3 发：整组冷却已在 tripleFire 里设好，这里不再看 nextShot
@@ -13017,7 +14000,7 @@ window.SFX_DATA = {
     const fireYaw = local.yaw, firePitch = local.pitch;
     const seq = (local.fireSeq = (local.fireSeq || 0) + 1);
     const origin = [local.x, eyeY, local.z];
-    const spread = currentSpread(local, w);
+    const spread = fireSpread(local, w);
     const nPelL = w.pellets || 1;
     const dir = (nPelL > 1) ? pelletDir(fireYaw, firePitch, spread, seq, 0, nPelL) : spreadDir(fireYaw, firePitch, spread, seq);
     const res = traceShot(local, local.x, eyeY, local.z, dir, w.range, w.wallPen);
@@ -13027,7 +14010,8 @@ window.SFX_DATA = {
     }
     if (window.__IAtest) {
       G.dbgRes = { hit: !!res.player, head: res.head, t: +res.t.toFixed(2), zone: res.zone ? res.zone.n : null,
-        hp: res.player ? res.player.hp : null, walls: res.walls, wallMul: +res.wallMul.toFixed(3), blocked: res.blocked };
+        hp: res.player ? res.player.hp : null, walls: res.walls, wallMul: +res.wallMul.toFixed(3), blocked: res.blocked,
+        spread: +spread.toFixed(5) };
     }
 
     kickRecoil(w);
@@ -13477,6 +14461,45 @@ window.SFX_DATA = {
       const ins = (ph.t > ph.t2) ? Math.min(ph.n, Math.floor((ph.t - ph.t2) / R8_PHASE.round)) : 0;
       for (let i = 0; i < ud.shells.length; i++) ud.shells[i].visible = i < (ammoNow + ins);
     }
+  }
+
+  /* 管式霰弹枪逐发装填的持枪动作：机匣略向上抬、向左侧倾，露出护木下的装填口；
+     每个装填周期把一发弹（brass 小圆柱）从画面左下推到装填口，压到位时枪身回弹一下。
+     手掌不出镜：本作手掌模型比枪大三倍，贴上去整块挡枪，和 R8 逐发压弹用同一套处理。 */
+  function stepReloadShell(root, p, dt) {
+    const ud = root.userData;
+    if (!ud) return { x: 0, y: 0, z: 0, yaw: 0 };
+    const w = WEAPONS[p.weapon] || {};
+    const per = Math.max(0.18, (p.reloadDur || shellLoadTime(w))) * 1000;
+    const left = Math.max(0, (p.reloadEnd || performance.now()) - performance.now());
+    const cyc = 1 - Math.min(1, left / per);                  // 当前这一发：0 → 1
+    const push = cyc < 0.62 ? Math.sin((cyc / 0.62) * Math.PI / 2) : 1 - ((cyc - 0.62) / 0.38);
+    const f = Math.min(1, Math.max(0, push));
+    if (!ud.shellRound) {
+      const rr = new THREE.Mesh(new THREE.CylinderGeometry(0.0085, 0.0085, 0.048, 14), WM.brass);
+      rr.rotation.x = Math.PI / 2;
+      rr.frustumCulled = false;
+      rr.visible = false;
+      root.add(rr);
+      ud.shellRound = rr;
+    }
+    const rr = ud.shellRound;
+    const tgt = new THREE.Vector3(0, -0.030, -0.225);         // 护木下的弹仓装填口
+    const from = new THREE.Vector3(0, -0.062, -0.170);        // 弹仓口正下方 3cm：只做上顶这一小段
+    if (cyc < 0.94) {
+      rr.position.copy(from).lerp(tgt, f);
+      rr.rotation.z = 0.9 * (1 - f);
+      rr.visible = true;
+    } else {
+      rr.visible = false;
+    }
+    // 固定侧倾 + 每发一次的小回弹（角度：x=俯仰 z=滚转，位置：y 为上下）
+    return {
+      x: 0.040 + 0.010 * f,
+      y: -0.018 + 0.007 * f,
+      z: 0.11,
+      yaw: 0.04
+    };
   }
 
   function stepReloadMag(root, p, k, dt) {
@@ -14000,7 +15023,10 @@ window.SFX_DATA = {
 
     // 换弹动作：枪身向怀里侧转（露出弹匣井）+ 左手拆下旧弹匣 + 旧弹匣掉出画面 + 左手装入新弹匣
     let reloadY = 0, reloadX = 0, reloadZ = 0, reloadYaw = 0;
-    if (p.reloading) {
+    if (p.reloading && p.reloadShell) {
+      const sh = stepReloadShell(vmGroup, p, dt);
+      reloadX = sh.x; reloadY = sh.y; reloadZ = sh.z; reloadYaw = sh.yaw;
+    } else if (p.reloading) {
       const w = WEAPONS[p.weapon];
       const total = (p.reloadDur || w.reload) * 1000;
       const elapsed = Math.max(0, total - Math.max(0, p.reloadEnd - performance.now()));
@@ -14021,6 +15047,7 @@ window.SFX_DATA = {
       }
     } else {
       resetReloadMag(vmGroup);
+      if (vmGroup.userData.shellRound) vmGroup.userData.shellRound.visible = false;
     }
     // 转轮里的弹壳按剩余弹数显隐（换弹过程中由 stepReloadR8 接管）
     if (vmGroup.userData.shells && !p.reloading) {
@@ -14940,7 +15967,9 @@ window.SFX_DATA = {
       // 客户端：只预测自己（观战时自己的角色不在场上，不做物理）
       if (local && !local.dead && !G.spectate) {
         stepPhysics(local, TICK);
-        if (local.reloading && G.dbgReloadK == null && performance.now() >= local.reloadEnd) finishReload(local);
+        if (local.reloading && G.dbgReloadK == null && performance.now() >= local.reloadEnd) {
+          if (local.reloadShell) shellReloadStep(local, performance.now()); else finishReload(local);
+        }
       }
       clientSmooth(TICK);
       // 拾取视觉（服务器会广播）
@@ -15434,6 +16463,7 @@ window.SFX_DATA = {
       const p = G.players.get(c.pid);
       const keep = !!(p && !byebye && !c.kicked && G.started);
       if (keep) {
+        p.wasInPlay = !!p.inPlay;      // 记下掉线前是否在场上：重连接管时据此原地恢复
         p.netGone = performance.now();
         p.inPlay = false;
         p.spec = false;
@@ -15615,6 +16645,35 @@ window.SFX_DATA = {
     if (Net.peer) { try { Net.peer.destroy(); } catch (e) { } Net.peer = null; }
     Net.dropAt = 0;                 // 清掉 1.2 秒去重，本次要立刻重试
     onClientDrop();
+  }
+
+  /* 断线重连回来：主机把断线前那一刻的状态一起发下来了（'start' 里的 rsp），
+     这里直接套到自己身上——位置、朝向、血量、护甲、手上的枪和弹匣都接回原样，
+     而不是从出生点满血拿手枪重新开始。 */
+  function applyRejoinState(m) {
+    const r = m && m.rsp;
+    if (!r || !local) return false;
+    if (typeof r.x === 'number') local.x = r.x;
+    if (typeof r.y === 'number') local.y = r.y;
+    if (typeof r.z === 'number') local.z = r.z;
+    if (typeof r.yw === 'number') local.yaw = r.yw;
+    if (typeof r.pt === 'number') local.pitch = r.pt;
+    local.vx = 0; local.vy = 0; local.vz = 0;
+    if (typeof r.hp === 'number') local.hp = r.hp;
+    if (typeof r.ar === 'number') local.armor = r.ar;
+    if (typeof r.hl === 'number') local.helmet = !!r.hl;
+    if (r.sl) local.slots = r.sl;
+    if (r.mg) local.mag = r.mg;
+    if (r.rs) local.reserve = r.rs;
+    if (typeof r.we === 'number' && WEAPONS[r.we]) local.weapon = r.we;
+    local.dead = false; local.deadAt = 0;
+    local.reloading = false;
+    local.syaw = local.yaw; local.spitch = local.pitch;
+    local.sx = local.x; local.sy = local.y; local.sz = local.z;
+    if (local.mesh) local.mesh.position.set(local.x, local.y, local.z);
+    hideDeathScreen();
+    try { updateViewModel(); } catch (e) { }
+    return true;
   }
 
   function showClientWaiting() {
@@ -16798,7 +17857,8 @@ window.SFX_DATA = {
         p.inPlay = false; p.spec = false; p.dead = false; p.deadAt = 0; p.hp = MAX_HP;
         removePlayerMesh(p);
         const pos = roomOfId(p.id);
-        if (pos) G.room[pos.kind][pos.idx].ready = false;
+        // 机器人回房间后保持「已就绪」：它没有准备按钮，清成 false 就再也进不了下一局
+        if (pos) G.room[pos.kind][pos.idx].ready = !!p.isBot;
       });
       broadcastRoom();
       broadcast({ t: 'lobby' });
@@ -16857,8 +17917,8 @@ window.SFX_DATA = {
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', addMailTip); else addMailTip();
 
   /* ==================== 安卓自动更新（强制） ==================== */
-  const UPD_JSON = 'https://yuyu123456608.github.io/ice-arena/version.json';
-  const UPD_PAGE = 'https://yuyu123456608.github.io/ice-arena/dl/';
+  const UPD_JSON = 'https://icearena.github.io/version.json';
+  const UPD_PAGE = 'https://icearena.github.io/dl/';
   const UPD_KEY = 'iaUpdNeed';
   let updBox = null;
   let updLock = null;
@@ -17128,1442 +18188,6 @@ window.SFX_DATA = {
         inPlay: local ? !!local.inPlay : null, spec: local ? !!local.spec : null,
         worldMap: G.worldMap || null, map: cfgGet().map
       };
-    };
-    window.__IAtest = {
-      // 渲染开销自检：场景里有多少个网格、一次绘制要多少次 draw call、多少三角面
-      perf: function () {
-        const inf = renderer ? renderer.info : null;
-        return { meshes: worldGroup ? worldGroup.children.length : -1,
-          boxes: worldBoxes.length, cols: colliders.length,
-          calls: inf ? inf.render.calls : -1, tris: inf ? inf.render.triangles : -1,
-          geo: inf ? inf.memory.geometries : -1, tex: inf ? inf.memory.textures : -1,
-          bake: G.bakeInfo || null, fps: G.fps };
-      },
-      cfg: function () { return cfgGet(); },
-      // 不改动玩家位置的一次性判定：给定坐标算"能拉哪个闸"，用来验证高度限制
-      leverProbe: function (x, z, y) {
-        if (!local) return -1;
-        const ox = local.x, oy = local.y, oz = local.z;
-        local.x = x; local.z = z; if (y !== undefined) local.y = y;
-        const r = leverUnder(local);
-        local.x = ox; local.y = oy; local.z = oz;
-        return r;
-      },
-      setCfg: function (m, k) { cfgSet({ mode: m, map: k }); broadcastRoom(); return cfgGet(); },
-      roomState: function () {
-        return { room: roomPayload(), started: !!G.started, spec: G.spectate, specId: G.specId,
-          inPlay: local ? !!local.inPlay : null, conns: Net.conns.length };
-      },
-      fakeJoin: function (name, kind, idx) {
-        let slot = null;
-        if (kind && G.room && G.room[kind] && !G.room[kind][(typeof idx === 'number') ? idx : 0]) {
-          slot = { kind: kind, idx: (typeof idx === 'number') ? idx : 0 };   // 测试用：指定坐哪一区
-        }
-        if (!slot) slot = roomPickSlot();
-        if (!slot) return null;
-        const id = G.nextId++;
-        const p = createPlayer(id, name || ('P' + id), slot.kind === 'CT' ? 'CT' : 'T');
-        p.inPlay = false; p.spec = (slot.kind === 'SP');
-        G.players.set(id, p);
-        roomSet(slot.kind, slot.idx, id, p.name, false);
-        broadcastRoom();
-        return { id: id, kind: slot.kind, idx: slot.idx };
-      },
-      swap: function (kind, idx) { hostSwapSlot(G.players.get(G.localId), kind, idx); return roomPayload(); },
-      enter: function () { hostEnter(G.players.get(G.localId)); return { mode: G.mode, started: !!G.started }; },
-      killNet: function () {
-        // 模拟拔网线：直接掐掉本地 peer，看客户端能不能自己重连回来
-        Net.leaving = false;
-        try { if (Net.peer) Net.peer.destroy(); } catch (e) { }
-        Net.peer = null;
-        onClientDrop();
-        return { tries: Net.rejoinTries || 0 };
-      },
-      ver: function () { return APP_VER; },
-      /* 脚步声探针：total=所有脚步调用，remote=远程玩家脚步调用 */
-      sndProbe: function () {
-        return { ready: !!Snd.ready, total: Snd.nStep || 0, remote: Snd.nStepRemote || 0,
-          lastRemote: Snd.lastRemote || null, dbg: Snd.lastStepDbg || null };
-      },
-      /* ---- 1.13.6 新增：房间名 / 大厅 / 灵敏度 / 自动换弹 ---- */
-      roomName: function (v) {
-        if (v !== undefined) setRoomName(v);
-        return G.roomName || '';
-      },
-      roomNameUI: function () {
-        const t = document.getElementById('roomNameTitle');
-        const inp = document.getElementById('roomNameInput');
-        const row = document.getElementById('roomNameEdit');
-        return {
-          name: G.roomName || '',
-          title: t ? t.textContent : null,
-          input: inp ? inp.value : null,
-          editShown: row ? row.style.display !== 'none' : null,
-          inputDisabled: inp ? !!inp.disabled : null
-        };
-      },
-      sens: function () {
-        return {
-          gen: sensGen, scoped: sensScoped, ads: sensAds,
-          uiGen: document.getElementById('sens') ? document.getElementById('sens').value : null,
-          uiScoped: document.getElementById('sensScope') ? document.getElementById('sensScope').value : null,
-          uiAds: document.getElementById('sensAds') ? document.getElementById('sensAds').value : null,
-          stored: [localStorage.getItem('ia_sens'), localStorage.getItem('ia_sens_scope'), localStorage.getItem('ia_sens_ads')],
-          ver: localStorage.getItem('ia_sens_v'), touch: !!TOUCH
-        };
-      },
-      ammoState: function () {
-        if (!local) return null;
-        const w = WEAPONS[local.weapon];
-        return {
-          wid: w.id, mag: local.mag[w.id] || 0, reserve: local.reserve[w.id] || 0,
-          reloading: !!local.reloading, left: Math.max(0, Math.round((local.reloadEnd - performance.now()) / 100) / 10)
-        };
-      },
-      forceEmptyMag: function () {
-        if (!local) return null;
-        const w = WEAPONS[local.weapon];
-        local.mag[w.id] = 0;
-        local.reserve[w.id] = w.maxReserve || (w.reserve || 0);
-        local.reloading = false;
-        return this.ammoState();
-      },
-      ggState: function () {
-        return {
-          on: isGG(), map: cfgGet().map,
-          lv: local ? ggLvOf(local) : -1,
-          wid: local ? ((WEAPONS[local.weapon] || {}).id || null) : null,
-          n: GG_LADDER.length, timer: Math.round(G.timeLeft || 0), timed: ggHasTimer(),
-          picks: G.pickups.length, over: !!G.matchOver
-        };
-      },
-      ggSetLv: function (n) {
-        if (!local) return null;
-        local.ggLv = Math.max(0, Math.min(GG_LADDER.length - 1, n | 0));
-        ggEquip(local, true);
-        return this.ggState();
-      },
-      ggBot: function (lv) {
-        let v = G.players.get(9001);
-        if (!v) {
-          v = createPlayer(9001, '训练靶', 'CT');
-          v.inPlay = true; v.spec = false;
-          G.players.set(9001, v);
-        }
-        v.ggLv = Math.max(0, Math.min(GG_LADDER.length - 1, lv | 0));
-        return v.ggLv;
-      },
-      ggVictimLv: function () { const v = G.players.get(9001); return v ? ggLvOf(v) : -1; },
-      ggKill: function (w) {
-        if (!G.isHost || !local) return 'not host';
-        let victim = null;
-        G.players.forEach(function (p) {
-          if (victim) return;
-          if (p.id !== G.localId && p.inPlay && !p.spec) victim = p;
-        });
-        if (!victim) {
-          victim = G.players.get(9001);
-          if (!victim) {
-            victim = createPlayer(9001, '训练靶', 'CT');
-            victim.inPlay = true; victim.spec = false;
-            G.players.set(9001, victim);
-          }
-        }
-        ggOnKill(local, victim, WI[w || 'knife']);
-        return JSON.stringify({ state: this.ggState(), victimLv: ggLvOf(victim) });
-      },
-      cfgLock: function () {
-        const out = [];
-        ['optMode', 'optMap'].forEach(function (id) {
-          const box = document.getElementById(id);
-          if (!box) return;
-          Array.prototype.forEach.call(box.children, function (el) {
-            out.push({ id: id, lock: el.classList.contains('lock'), disabled: !!el.disabled });
-          });
-        });
-        return { host: !!G.isHost, chips: out };
-      },
-      lobbyState: function () {
-        const rooms = [];
-        Object.keys(Dir.rooms).forEach(function (k) { rooms.push(Dir.rooms[k]); });
-        const box = document.getElementById('lobbyRooms');
-        const st = document.getElementById('lobbyStatus');
-        return {
-          open: Dir.open, poll: !!Dir.pollTimer,
-          mq: mqAlive(), mqOpen: Mq.cons.some(function (c) { return !!c.ws; }), mqReady: mqAlive(),
-          rooms: rooms, html: box ? box.innerHTML : null,
-          status: st ? st.textContent : null,
-          cardShown: document.getElementById('cardLobby') ? !document.getElementById('cardLobby').classList.contains('hidden') : null
-        };
-      },
-      mqState: function () { return { cons: Mq.cons.map(function (c) { return { url: c.url, open: !!c.ws, rs: c.ws ? c.ws.readyState : -1, ready: !!c.ready, retry: c.retry, fails: c.fails || 0, lastRx: c.lastRx ? (Date.now() - c.lastRx) : -1 }; }) }; },
-      // 信令/中继状态（1.21.6）：看当前连接是直连(p2p)还是中继、房主侧挂了几个待应答的 pc
-      sigState: function () {
-        const h = Sig.host, cl = Sig.client;
-        return {
-          host: h ? { code: h.code, pcs: Object.keys(h.pcs), rly: Object.keys(h.rly),
-            rlyConns: Net.conns.filter(function (c) { return !!c.rly; }).length } : null,
-          client: cl ? { code: cl.code, cid: cl.cid, settled: !!cl.settled, relay: !!cl.relay,
-            answered: !!cl.answered, wel: !!cl.wel, dead: !!cl.dead } : null
-        };
-      },
-      mqLog: function () { return Mq.log.slice(-20); },
-      pubBytes: function () {
-        const b = mqPubPkt(MQ_TOPIC + 'ZZZZ', '{"a":1}');
-        return { head: b[0], len: b.length, hex: Array.prototype.slice.call(b, 0, 6) };
-      },
-      pubInfo: function () {
-        let p = null, e = '';
-        try { p = JSON.stringify(roomPayloadOf(G.roomCode || 'ZZZZ')); } catch (x) { e = String(x && x.message || x); }
-        return { isHost: !!G.isHost, roomCode: G.roomCode || '', netCode: Net.roomCode || '',
-          timer: !!Dir.hostTimer, alive: mqAlive(), payload: p, err: e };
-      },
-      pubTry: function () {
-        try { pubRegister(); return 'ok'; } catch (x) { return 'ERR ' + String(x && x.message || x); }
-      },
-      mqBoard: function (code, name, map, mode, n) {
-        // 测试用：绕过建房，直接在公告板发一条房间
-        mqEnsure();
-        if (!mqAlive()) return false;
-        const c = String(code || 'ZZ01').toUpperCase();
-        try {
-          mqPub(MQ_TOPIC + c, JSON.stringify({
-            v: MQ_VER, code: c, name: name || '公告板测试', map: map || 'depot',
-            mode: mode || 'tdm', n: n || 1, max: ROOM_MAX
-          }));
-        } catch (e) { return false; }
-        return true;
-      },
-      mqGone: function (code) {
-        if (!mqAlive()) return false;
-        try { mqPub(MQ_TOPIC + String(code).toUpperCase(), JSON.stringify({ v: MQ_VER, code: String(code).toUpperCase(), gone: true })); } catch (e) { return false; }
-        return true;
-      },
-      hostNow: function (name) {
-        document.getElementById('nameInput').value = String(name || '房主');
-        createRoom();
-        return { code: G.roomCode, name: G.roomName };
-      },
-      dirSeed: function (list) {
-        // 测试用：直接把房间写进本地目录表，不经过网络
-        Dir.rooms = {};
-        (list || []).forEach(function (r) {
-          Dir.rooms[r.code] = { code: r.code, name: r.name || '', map: r.map || '', mode: r.mode || '',
-            n: r.n || 0, max: ROOM_MAX, at: Date.now() };
-        });
-        renderRooms();
-        return this.lobbyState();
-      },
-      lobbyFilter: function (map, mode) {
-        if (document.getElementById('lobbyMap')) document.getElementById('lobbyMap').value = map || '';
-        if (document.getElementById('lobbyMode')) document.getElementById('lobbyMode').value = mode || '';
-        renderRooms();
-        const box = document.getElementById('lobbyRooms');
-        return box ? box.innerHTML : null;
-      },
-      startNow: function () { startMatch(); return { started: !!G.started, mode: G.mode }; },
-      // 客户端：按房号直接进房（跳过大厅 UI），用于双页面联机自测
-      joinNow: function (code, name, waitMs) {
-        const nm = String(name || '玩家2');
-        const c = String(code || '').toUpperCase();
-        const jc = document.getElementById('joinCode');
-        if (jc) jc.value = c;
-        const jn = document.getElementById('joinName');
-        if (jn) jn.value = nm;
-        localStorage.setItem('ia_name', nm);
-        Net.rejoinTries = 0;
-        Net.leaving = false;
-        Net.reenterPending = false;
-        connectAsClient(c, nm, false, waitMs || 22000);
-        return { code: c, name: nm };
-      },
-      // 客户端：请房主把自己放进对局（等同点「进入对局」）
-      forceEnter: function () {
-        if (!local || G.isHost) return false;
-        if (Net.mainConn) Net.mainConn.send({ t: 'enter', spec: 0 });
-        return true;
-      },
-      // 客户端：强行掐断当前连接，验证重连流程
-      forceDrop: function () {
-        if (Net.mode !== 'client' || !Net.mainConn) return false;
-        triggerReconnect();
-        return true;
-      },
-      // 房主：把某个客户端连接标记成「很久没心跳」，验证同名接管（adoptConn）
-      forceStale: function (pid, ms) {
-        let n = 0;
-        Net.conns.forEach(function (c) {
-          if (c.pid === pid) { c.lastAt = performance.now() - (ms || 5000); n++; }
-        });
-        return n;
-      },
-      autoProbe: function () {
-        const w = local ? WEAPONS[local.weapon] : null;
-        autoReloadIfEmpty();
-        return {
-          mode: G.mode, spectate: !!G.spectate, paused: !!G.paused, menuOpen: !!G.menuOpen,
-          dead: local ? !!local.dead : null, reloading: local ? !!local.reloading : null,
-          wid: w ? w.id : null, mag: local && w ? (local.mag[w.id] || 0) : null,
-          reserve: local && w ? (local.reserve[w.id] || 0) : null,
-          reloadTime: w ? w.reload : null, reloadEnd: local ? local.reloadEnd : null,
-          now: performance.now()
-        };
-      },
-      // 赛后结算调试：直接改比分并跑一次判定，检查 MVP/FMVP 面板
-      forceScore: function (t, ct) {
-        G.score.T = t | 0; G.score.CT = ct | 0;
-        G.matchOver = false;
-        checkScoreLimit();
-        return { T: G.score.T, CT: G.score.CT, over: !!G.matchOver };
-      },
-      endState: function () {
-        const b = document.getElementById('endBox');
-        return {
-          over: !!G.matchOver, mode: G.mode,
-          shown: b ? b.style.display : null,
-          text: b ? b.textContent : null
-        };
-      },
-      net: function () {
-        return { mode: Net.mode, tries: Net.rejoinTries || 0, conn: !!Net.mainConn,
-          room: G.roomCode || null, game: G.mode, leaving: !!Net.leaving };
-      },
-      // 场景里的玩家模型 vs 玩家表：对不上就说明有幽灵（看得见、打不着）
-      meshInfo: function () {
-        const scenePids = [];
-        if (scene) scene.children.forEach(function (o) { if (o.userData && o.userData.isPlayer) scenePids.push(o.userData.pid); });
-        const pids = [];
-        G.players.forEach(function (p) { pids.push(p.id); });
-        return { scenePids: scenePids, players: pids, registered: playerMeshList.length };
-      },
-      toMenu: function () { backToMenu(); return { mode: Net.mode }; },
-      reloadStart: function () { tryReload(); return local ? { r: local.reloading, left: Math.max(0, local.reloadEnd - performance.now()) } : null; },
-      reloadFreeze: function (k) {
-        if (!local) return null;
-        local.reloading = true;
-        G.dbgReloadK = k;
-        local.reloadEnd = performance.now() + 9999999;
-        return { k: k };
-      },
-      reloadUnfreeze: function () {
-        G.dbgReloadK = null;
-        if (local) { local.reloadEnd = performance.now(); }
-        return true;
-      },
-      reloadState: function () {
-        if (!local) return null;
-        const ud = window.__vm ? window.__vm.userData : null;
-        return {
-          r: local.reloading, left: Math.max(0, local.reloadEnd - performance.now()),
-          magVis: ud && ud.mag ? ud.mag.visible : null,
-          rl: ud && ud.rl ? { tookOut: ud.rl.tookOut, putIn: ud.rl.putIn, fall: !!ud.rl.fall,
-            fallY: ud.rl.fall ? +ud.rl.fall.obj.position.y.toFixed(3) : null, newMag: !!ud.rl.newMag } : null
-        };
-      },
-      lobbyInfo: function () {
-        const be = $('btnEnter');
-        return { started: !!G.started, btn: be ? be.textContent : null,
-          t: $('slotsT') ? $('slotsT').children.length : 0,
-          sp: $('slotsSP') ? $('slotsSP').children.length : 0 };
-      },
-      knifeDrawFreeze: function (k) {
-        if (!local) return null;
-        G.dbgDrawK = (k == null ? 0.5 : k);
-        triggerKnifeDraw(false);
-        return { k: G.dbgDrawK };
-      },
-      knifeDrawUnfreeze: function () {
-        G.dbgDrawK = null;
-        if (local) local.drawAt = 0;
-        return true;
-      },
-      knifeHandCount: function () {
-        const v = window.__vm;
-        const hg = v && v.userData && v.userData.handsGroup;
-        return hg ? hg.children.length : -1;
-      },
-      specStart: function () { startSpectating(); return { spec: G.spectate, specId: G.specId }; },
-      scopeToggle: function () { toggleScope(); return { scoped: local ? !!local.scoped : null, lock: local ? Math.max(0, Math.round((local.scopeLockUntil || 0) - performance.now())) : null }; },
-      specStop: function () { G.spectate = false; return { spec: G.spectate }; },
-      specStep: function (d) { specSwitch(d || 1); return { specId: G.specId, name: (G.players.get(G.specId) || {}).name || null }; },
-      cross: function () {
-        const hud = $('crosshair');
-        const o = hud && hud.__ch;
-        return {
-          ch: JSON.parse(JSON.stringify(CH)),
-          dyn: { mv: +chDynMv.toFixed(2), fire: +chDynFire.toFixed(2) },
-          shown: o ? {
-            innerT: o.inner.t.style.display + '|' + o.inner.t.style.width + '|' + o.inner.t.style.height + '|' + o.inner.t.style.top,
-            outerT: o.outer.t.style.display + '|' + o.outer.t.style.height + '|' + o.outer.t.style.top,
-            dot: o.dot.style.display + '|' + o.dot.style.width,
-            color: o.inner.t.style.background, shadow: o.inner.t.style.boxShadow
-          } : null
-        };
-      },
-      snd: function () {
-        return { ready: Snd.ready, keys: Object.keys(Snd.samples), last: Snd._last || null, vol: Snd.volume,
-          n: Snd.n || 0, gunfx: Object.keys(GUN_SFX) };
-      },
-      gyroInfo: function () {
-        return { on: gyroOn, ready: gyroReady, sens: gyroSens, supported: gyroSupported(),
-          hasRef: gyroHasRef, raw: [+gyroRawYaw.toFixed(4), +gyroRawPitch.toFixed(4)],
-          yaw: local ? +local.yaw.toFixed(4) : null, pitch: local ? +local.pitch.toFixed(4) : null };
-      },
-      crouchT: function () {
-        return { c: local ? +(local.crouchT || 0).toFixed(3) : null, camY: camera ? +camera.position.y.toFixed(3) : null,
-          ground: local ? !!local.onGround : null, foot: local ? +local.y.toFixed(3) : null,
-          h: local ? +playerHeight(local).toFixed(3) : null };
-      },
-      crouchSet: function (id, v) { const p = G.players.get(id); if (!p) return null; p.crouch = !!v; return p.crouch; },
-      eyeProbe: function (air) {
-        if (!local) return null;
-        const old = local.onGround;
-        if (air !== undefined) local.onGround = !air;
-        const r = { eye: +eyeOffset(local).toFixed(3), c: +(local.crouchT || 0).toFixed(3), air: !local.onGround };
-        local.onGround = old;
-        return r;
-      },
-      poseInfo: function (id) {
-        const p = G.players.get(id); if (!p || !p.mesh) return null;
-        const ud = p.mesh.userData;
-        return { c: +(p.crouchT || 0).toFixed(3), legSy: ud.legs ? +ud.legs.scale.y.toFixed(3) : null,
-          legY: ud.legs ? +ud.legs.position.y.toFixed(3) : null,
-          upY: ud.up ? +ud.up.position.y.toFixed(3) : null };
-      },
-      lobbyInit: function () {
-        G.mode = 'menu'; G.isHost = true; G.localId = 1; G.started = false;
-        G.players.clear(); local = createPlayer(1, '房主', 'T');
-        local.inPlay = false; local.spec = false; G.players.set(1, local); G.nextId = 2;
-        roomClear(); roomSet('T', 0, 1, '房主', false);
-        renderLobby();
-        return roomPayload();
-      },
-      addRemote: function (id, name, x, z, yaw) {
-        if (!renderer) initRender();
-        let p = G.players.get(id);
-        if (!p) { p = createPlayer(id, name, 'T'); G.players.set(id, p); }
-        p.x = x; p.y = 1.22; p.z = z; p.yaw = yaw || 0;
-        p.sx = p.x; p.sy = p.y; p.sz = p.z; p.syaw = p.yaw; p.spitch = 0;
-        p.hasSmooth = true; p.inPlay = true;
-        if (!p.mesh) addPlayerMesh(p);
-        return id;
-      },
-      spectate: function () {
-        G.isHost = false; Net.mode = 'menu';     // 测试环境没有真连接，别触发失联清场
-        G.localId = 2;
-        local = createPlayer(2, 'ME', 'CT');
-        local.inPlay = false;
-        G.players.set(2, local);
-        startGame(false, true);
-        return { spec: G.spectate, specId: G.specId };
-      },
-      cam: function () {
-        return camera ? { p: [+camera.position.x.toFixed(2), +camera.position.y.toFixed(2), +camera.position.z.toFixed(2)],
-          rot: [+camera.rotation.y.toFixed(3), +camera.rotation.x.toFixed(3)], fov: camera.fov } : null;
-      },
-      /* 测试用：按指定阵营冷启动一局（复现"进场时是 T、开局时是 CT"的路径） */
-      startAs: function (team) {
-        G.isHost = true;
-        G.localId = 1;
-        G.players.clear();
-        local = createPlayer(1, 'TEST', team === 'CT' ? 'CT' : 'T');
-        local.input = { f: 0, b: 0, l: 0, r: 0, jump: 0, crouch: 0 };
-        local.yaw = 0; local.pitch = 0;      // 故意留成 T 方的旧朝向
-        G.players.set(1, local);
-        startGame(true);
-        return { team: local.team, yaw: +local.yaw.toFixed(3),
-          camRot: [+camera.rotation.y.toFixed(3), +camera.rotation.x.toFixed(3)],
-          pos: [+local.x.toFixed(2), +local.y.toFixed(2), +local.z.toFixed(2)] };
-      },
-      /* 测试用：切地图（未开局时只改配置，已开局则原地重建） */
-      setMap: function (m) {
-        cfgSet({ map: m }, false);
-        if (G.mode === 'playing') rebuildInPlace();
-        return cfgGet().map;
-      },
-      start: function () {
-        G.isHost = true;
-        G.localId = 1;
-        local = createPlayer(1, 'TEST', 'T');
-        local.input = { f: 0, b: 0, l: 0, r: 0, jump: 0, crouch: 0 };
-        G.players.set(1, local);
-        startGame(true);
-        return 1;
-      },
-      armor: function (id, v) { const p = G.players.get(id); if (p) p.armor = v; return p ? p.armor : null; },
-      /* ---- 空间站地图：自检 / 状态 / 拉闸 / 传送（截图与回归用） ---- */
-      stCheck: function (mode) { return stCheck(mode); },
-      /* 测试用：开关"单帧碰撞修正峰值"统计，reset=true 时读数并清零 */
-      dbgCorr: function (reset) {
-        const v = +(G.dbgCorrMax || 0);
-        if (reset) G.dbgCorrMax = 0;
-        return +v.toFixed(3);
-      },
-      dbgTrk: function (on) {
-        G.dbgTrk = on ? 1 : 0;
-        if (on) G.dbgCorrMax = 0;
-        return 'trk=' + G.dbgTrk;
-      },
-      /* 截图用：无视对局状态，直接把相机搬到坐标并接管本机玩家（不做碰撞校验） */
-      look: function (x, z, yaw, pitch, y) {
-        if (!local) {
-          const id = G.localId || 1;
-          local = G.players.get(id) || createPlayer(id, 'TEST', 'CT');
-          G.players.set(id, local);
-        }
-        local.x = x; local.z = z; local.y = (typeof y === 'number') ? y : 0;
-        local.vx = local.vy = local.vz = 0;
-        local.yaw = yaw || 0; local.pitch = pitch || 0;
-        local.sx = local.x; local.sz = local.z; local.sy = local.y;
-        local.syaw = local.yaw; local.spitch = local.pitch; local.hasSmooth = true;
-        local.inPlay = true; local.dead = false; local.spec = false;
-        if (G.mode !== 'playing') { G.mode = 'playing'; G.started = true; }
-        G.freeCam = { x: local.x, y: local.y + eyeOffset(local), z: local.z,
-          yaw: local.yaw, pitch: local.pitch };
-        if (camera) {
-          camera.position.set(G.freeCam.x, G.freeCam.y, G.freeCam.z);
-          camera.rotation.set(local.pitch, local.yaw, 0, 'YXZ');
-          if (renderer && scene) { try { renderer.clear(); renderer.render(scene, camera); } catch (e) {} }
-        }
-        return { pos: [local.x, local.y, local.z], yaw: local.yaw,
-          cam: camera ? [+camera.position.x.toFixed(1), +camera.position.y.toFixed(1), +camera.position.z.toFixed(1)] : null };
-      },
-      /* 截图专用：同一 tick 内渲染一帧并直接把画布导成 dataURL（不依赖主循环） */
-      snap: function (x, z, yaw, pitch, y) {
-        try {
-          if (!camera || !renderer || !scene) return 'err:nocam';
-          const ey = (typeof y === 'number' ? y : 0) + 1.55;
-          camera.position.set(x, ey, z);
-          camera.rotation.set(pitch || 0, yaw || 0, 0, 'YXZ');
-          camera.updateMatrixWorld(true);
-          G.freeCam = { x: x, y: ey, z: z, yaw: yaw || 0, pitch: pitch || 0, snap: 1 };
-          renderer.clear();
-          renderer.render(scene, camera);
-          return renderer.domElement.toDataURL('image/png');
-        } catch (e) { return 'err:' + (e && e.message); }
-      },
-      stState: function () {
-        return {
-          gates: ST_GATES.length, levers: ST_LEVERS.length,
-          broken: stBroken.slice(), on: stOn.slice(), open: stOpen,
-          k: +stDoorK.toFixed(3), target: +stDoorTarget.toFixed(3),
-          leaves: ST_GATES.length ? ST_GATES[0].leaves.map(function (l) { return +l.mesh.position[l.tang].toFixed(2); }) : [],
-          colliders: colliders.length, worldMap: G.worldMap || null
-        };
-      },
-      stPull: function (i) { const r = stPullLever(i | 0, true); return { ok: r, st: window.__IAtest.stState() }; },
-      /* 站位自检：某点能不能站人（0=不行，1=行），用来验证刷新点/闸点没被掩体吃掉 */
-      stFree: function (x, z) {
-        return { at: [+(+x).toFixed(2), +(+z).toFixed(2)],
-          stand: canStandAt(+x, +z, 0, 1.7) ? 1 : 0,
-          low: canStandAt(+x, +z, 0, 0.4) ? 1 : 0 };
-      },
-      stOpenDoors: function () { stOpen = 1; stDoorTarget = 1; return true; },
-      tp: function (x, z, yaw, pitch, y) {
-        if (!local) return null;
-        local.x = x; local.z = z; local.y = (typeof y === 'number') ? y : 0;
-        local.vx = local.vy = local.vz = 0;
-        local.yaw = yaw || 0; local.pitch = pitch || 0;
-        local.sx = local.x; local.sz = local.z; local.sy = local.y;
-        local.syaw = local.yaw; local.spitch = local.pitch; local.hasSmooth = true;
-        return { pos: [x, local.y, z], yaw: local.yaw };
-      },
-      helmet: function (id, v) { const p = G.players.get(id); if (p) p.helmet = !!v; return p ? p.helmet : null; },
-      /* 测试用：直接喂一条快照，验证客户端分支（脚步速度、阵营同步） */
-      feedSnap: function (arr) {
-        clientHandle({ t: 'p', d: arr || [], s: [0, 0], tm: 0, sp: 0 });
-        return true;
-      },
-      /* 测试用：切房主/客户端分支（不打网络，只切本地逻辑分支） */
-      clientMode: function (on) { G.isHost = !(on === undefined ? true : on); return { isHost: G.isHost, mode: G.mode }; },
-      /* 测试用：只改快照目标点，让 clientSmooth 平滑插值，模拟客户端收到的位置 */
-      slideRemote: function (id, x, z) {
-        const p = G.players.get(id); if (!p) return null;
-        p.sx = x; p.sz = z; p.hasSmooth = true;
-        return { sx: +p.sx.toFixed(2), sz: +p.sz.toFixed(2), x: +p.x.toFixed(2), z: +p.z.toFixed(2) };
-      },
-      /* 测试用：直接给玩家换队并重生（验证出生朝向/手模配色/计分板） */
-      setTeam: function (id, t) {
-        const p = G.players.get(id); if (!p) return null;
-        p.team = (t === 'CT') ? 'CT' : 'T';
-        respawnPlayer(p);
-        if (p.id === G.localId) updateViewModel();
-        return { team: p.team, x: +p.x.toFixed(2), y: +p.y.toFixed(2), z: +p.z.toFixed(2), yaw: +p.yaw.toFixed(3) };
-      },
-      probe: function (id) {
-        const p = G.players.get(id);
-        if (!p) return null;
-        return { hp: p.hp, armor: p.armor, helmet: p.helmet, dead: p.dead,
-          guardLeft: p.spawnGuardUntil ? Math.round(p.spawnGuardUntil - performance.now()) : 0,
-          now: Math.round(performance.now()) };
-      },
-      /* 看第一人称手模用的哪套阵营配色 */
-      vmInfo: function () {
-        const g = vmGroup || (local ? ensureVM(local.weapon) : null);
-        const hs = g && g.userData.handsGroup;
-        return { team: local ? local.team : null, cacheTeam: vmTeam,
-          handsTeam: hs ? hs.userData.vmTeam : null, sleeve: hs ? hs.userData.vmSleeve : null };
-      },
-      /* 测试用：给某个玩家灌前进输入，驱动它走/跑（脚步探针配合） */
-      walk: function (id, f) {
-        const p = G.players.get(id); if (!p) return null;
-        p.input.f = (f === undefined) ? 1 : f;
-        return { f: p.input.f, x: +p.x.toFixed(2), z: +p.z.toFixed(2), onGround: !!p.onGround };
-      },
-      /* 测试用：按下/松开跳跃键（爬通风管道梯子要用） */
-      jumpKey: function (id, on) {
-        const p = G.players.get(id); if (!p) return null;
-        p.input.jump = !!on;
-        return { jump: !!p.input.jump, y: +p.y.toFixed(2), onGround: !!p.onGround };
-      },
-      /* 测试用：查通风管道几何/梯子/拾取点 */
-      vents: function () {
-        const lads = ST_LADDERS.map(function (L) { return { x: +L.x.toFixed(2), z: +L.z.toFixed(2), face: L.face }; });
-        const picks = ST_PICKUP_DEFS.filter(function (d) { return d.y > 3; })
-          .map(function (d) { return { x: d.x, y: d.y, z: d.z, type: d.type, wid: d.wid || null }; });
-        return { ventY: +ST_VENT_Y.toFixed(2), ladders: lads, ventPicks: picks, colliders: colliders.length };
-      },
-      /* 测试用：手动推进 n 个服务器物理步，并在每步前强制写入输入（headless 下 rAF 停摆时用） */
-      pump: function (id, f, jump, n) {
-        if (!G.isHost) return { host: false };
-        const p = G.players.get(id);
-        const k = Math.max(1, Math.min(600, (n | 0) || 20));
-        const tr = [];
-        for (let i = 0; i < k; i++) {
-          if (p && p.input) { p.input.f = (typeof f === 'number') ? f : 0; p.input.jump = !!jump; }
-          hostTick();
-          if (p && i % 10 === 9) tr.push([+p.x.toFixed(2), +p.y.toFixed(2), +p.z.toFixed(2)]);
-        }
-        if (p) tr.push([+p.x.toFixed(2), +p.y.toFixed(2), +p.z.toFixed(2)]);
-        return { steps: k, st: window.__IAtest.stState(), trace: tr };
-      },
-      /* 测试用：看玩家/房间的物理参与状态 */
-      probe: function (id) {
-        const p = G.players.get(id);
-        const o = { isHost: !!G.isHost, mode: G.mode, paused: !!G.paused, localId: G.localId, n: G.players.size };
-        if (!p) return o;
-        o.inPlay = !!p.inPlay; o.spec = !!p.spec; o.dead = !!p.dead;
-        o.x = +p.x.toFixed(2); o.y = +p.y.toFixed(2); o.z = +p.z.toFixed(2);
-        o.inputF = p.input ? p.input.f : null; o.inputJump = p.input ? !!p.input.jump : null;
-        o.onGround = !!p.onGround; return o;
-      },
-      /* 测试用：列出与圆（x,z,r）在高度 y..y+h 相交的碰撞盒 */
-      boxesNear: function (x, z, y, h, rr) {
-        const R = (rr === undefined) ? 0.42 : rr, y0 = (y === undefined) ? 0 : y, y1 = y0 + ((h === undefined) ? 1.7 : h);
-        const out = [];
-        for (let i = 0; i < colliders.length; i++) {
-          const b = colliders[i];
-          if (b.min[1] >= y1 || b.max[1] <= y0) continue;
-          if (b.sg === 1) { out.push({ i: i, sg: 1, y0: +b.min[1].toFixed(2), y1: +b.max[1].toFixed(2), a: [b.ax, b.az], b: [b.bx, b.bz], r: b.r }); continue; }
-          if (b.ry) {
-            const dx = x - (b.min[0] + b.max[0]) / 2, dz = z - (b.min[2] + b.max[2]) / 2;
-            const d = Math.abs(dx) + Math.abs(dz);
-            if (d > 12) continue;
-            out.push({ i: i, obb: 1, ry: +b.ry.toFixed(3), min: b.min.map(v => +v.toFixed(2)), max: b.max.map(v => +v.toFixed(2)) });
-            continue;
-          }
-          const cx = Math.max(b.min[0], Math.min(x, b.max[0])), cz = Math.max(b.min[2], Math.min(z, b.max[2]));
-          if (Math.hypot(x - cx, z - cz) > R + 0.6) continue;
-          out.push({ i: i, min: b.min.map(v => +v.toFixed(2)), max: b.max.map(v => +v.toFixed(2)) });
-        }
-        return out;
-      },
-      where: function (id) {
-        const p = G.players.get(id); if (!p) return null;
-        return { x: +p.x.toFixed(2), y: +p.y.toFixed(2), z: +p.z.toFixed(2),
-          vx: +(p.vx || 0).toFixed(2), vz: +(p.vz || 0).toFixed(2), onGround: !!p.onGround,
-          team: p.team, snapSpd: (typeof p.snapSpd === 'number') ? +p.snapSpd.toFixed(2) : null,
-          guardLeft: p.spawnGuardUntil ? Math.round(p.spawnGuardUntil - performance.now()) : 0,
-          localX: local ? +local.x.toFixed(2) : null, localZ: local ? +local.z.toFixed(2) : null };
-      },
-      /* 测试用：把玩家瞬移到坐标（拾取/朝向验证） */
-      tpId: function (id, x, z, y) {
-        const p = G.players.get(id); if (!p) return null;
-        p.x = x; p.z = z;
-        if (typeof y === 'number') p.y = y;
-        p.vx = p.vy = p.vz = 0;
-        return { x: +p.x.toFixed(2), y: +p.y.toFixed(2), z: +p.z.toFixed(2) };
-      },
-      /* 测试用：列出离自己最近的几个拾取点（判断拾取判定为什么没触发） */
-      nearPick: function (id) {
-        const p = (typeof id === 'number') ? G.players.get(id) : local;
-        if (!p) return null;
-        return G.pickups.map(function (it, i) {
-          return { i: i, type: it.type, wid: it.wid || null, active: !!it.active,
-            d: +Math.hypot(it.x - p.x, it.z - p.z).toFixed(2), dy: +(p.y - it.y).toFixed(2) };
-        }).sort(function (a, b) { return a.d - b.d; }).slice(0, 4);
-      },
-      /* 手里枪的状态：冷却、弹匣、是否在拉栓/换弹 */
-      gun: function (id) {
-        const p = (typeof id === 'number') ? G.players.get(id) : local;
-        if (!p) return null;
-        const w = WEAPONS[p.weapon];
-        const wid = w ? w.id : null;
-        return { wid: wid, slot: w ? w.slot : null, mag: wid ? (p.mag[wid] || 0) : 0,
-          reserve: wid ? (p.reserve[wid] || 0) : 0,
-          cd: Math.round((p.nextShot || 0) - performance.now()),
-          reloading: !!p.reloading, boltAt: Math.round((p.boltAt || 0) - performance.now()),
-          scopeLock: Math.round((p.scopeLockUntil || 0) - performance.now()) };
-      },
-      /* 拾取：脚下可按键拾取的枪 / 触发拾取 / 提示 UI 状态 */
-      pick: function () { doPick(); return true; },
-      /* 测试用：直接走 doPick 内部逻辑并回报各环节结果 */
-      pickForce: function () {
-        const pk = pickableUnder(local);
-        const info = { isHost: !!G.isHost, mode: G.mode, spectate: !!G.spectate,
-          dead: !!(local && local.dead), pk: pk };
-        if (!pk) return info;
-        info.taken = takeWeapon(local, pk.i);
-        info.slots = local ? { 1: local.slots[1], 2: local.slots[2], 3: local.slots[3] } : null;
-        info.weapon = local ? local.weapon : null;
-        return info;
-      },
-      pickable: function (id) { const p = (typeof id === 'number') ? G.players.get(id) : local; return pickableUnder(p); },
-      pickUI: function () {
-        const el = $('pickHint'), btn = $('tGrab');
-        return { target: G.pickTarget || null, shownI: G.pickShownI,
-          hint: el ? { text: el.textContent, hidden: el.classList.contains('hidden') } : null,
-          btn: btn ? { show: btn.classList.contains('show'), display: getComputedStyle(btn).display,
-            rect: (function () { const r = btn.getBoundingClientRect(); return [Math.round(r.left), Math.round(r.top), Math.round(r.width)]; })() } : null };
-      },
-      /* 雪地货场货厢滑门：状态 / 直接开关 / 模拟收到房主广播 */
-      ydState: function () {
-        return { doors: YARD_DOORS.length, open: ydOpen.slice(), k: ydK.slice(), target: yardDoorUnder(local) };
-      },
-      ydToggle: function (i) { return ydSet(i | 0, !ydOpen[i | 0], true); },
-      ydMsg: function (m) { try { clientHandle(m); } catch (e) { return String(e); } return 1; },
-      /* 曳光弹道探针：世界坐标 + 屏幕 NDC，用来判断线段到底有没有落在视野里 */
-      tracerProbe: function () {
-        if (!camera) return null;
-        camera.updateMatrixWorld(true);
-        const list = tracers.map(function (t) {
-          const a = t.a, b = t.b;
-          const la = a.clone().project(camera), lb = b.clone().project(camera);
-          return {
-            len: +a.distanceTo(b).toFixed(2),
-            a: [+la.x.toFixed(2), +la.y.toFixed(2), +la.z.toFixed(3)],
-            b: [+lb.x.toFixed(2), +lb.y.toFixed(2), +lb.z.toFixed(3)],
-            da: +a.distanceTo(camera.position).toFixed(2),
-            db: +b.distanceTo(camera.position).toFixed(2),
-            life: +t.life.toFixed(3),
-            vis: !!t.obj.visible,
-            op: +t.mat.opacity.toFixed(2),
-            parentOk: t.obj.parent === tracerGroup,
-            segs: t.segs.length
-          };
-        });
-        return {
-          n: tracers.length,
-          dbg: G.tracerDbg || null,
-          cam: { near: camera.near, far: camera.far, fov: camera.fov,
-            rot: [+camera.rotation.x.toFixed(3), +camera.rotation.y.toFixed(3)],
-            pos: [+camera.position.x.toFixed(2), +camera.position.y.toFixed(2), +camera.position.z.toFixed(2)] },
-          list: list
-        };
-      },
-      /* 探针专用：临时改曳光寿命 / 清空，方便低帧率环境下截图 */
-      setTracerLife: function (v) { G.tracerLife = v; return G.tracerLife; },
-      clearTracers: function () {
-        for (let i = tracers.length - 1; i >= 0; i--) {
-          const tt = tracers[i];
-          for (let k = 0; k < tt.segs.length; k++) tracerGroup.remove(tt.segs[k].obj);
-          tt.mat.dispose();
-        }
-        tracers.length = 0;
-        return true;
-      },
-      /* 当前枪的参数 + 视图模型位置（弹道起点相关） */
-      wparams: function (id) {
-        const w = WEAPONS[id || (local && local.weapon)] || null;
-        if (!w) return null;
-        return { id: w.id, cn: w.cn || null, range: w.range, spread: w.spread,
-          moveSpread: w.moveSpread, wallPen: w.wallPen, rpm: w.rpm,
-          moving: local ? isMoving(local) : null,
-          vmPos: vmGroup ? [+vmGroup.position.x.toFixed(2), +vmGroup.position.y.toFixed(2), +vmGroup.position.z.toFixed(2)] : null,
-          vmScale: vmGroup ? +(vmGroup.userData.gunScale || vmGroup.scale.x || 1).toFixed(3) : null,
-          muzzle: vmGroup && vmGroup.userData.muzzle ? vmGroup.userData.muzzle.slice() : null };
-      },
-      /* 背包状态：用于验证"拾取只进背包、不换手" */
-      bag: function (id) {
-        const p = (typeof id === 'number') ? G.players.get(id) : local;
-        if (!p) return null;
-        return { weapon: (WEAPONS[p.weapon] || {}).id || null,
-          slots: { 1: p.slots[1] || null, 2: p.slots[2] || null, 3: p.slots[3] || null },
-          mag: { 1: p.mag[p.slots[1]] || 0, 2: p.mag[p.slots[2]] || 0 } };
-      },
-      /* 测试用：直接喂一条网络消息给客户端处理 */
-      feedMsg: function (m) { clientHandle(m); return true; },
-      dmgtry: function (vid, zone) {
-        const v = G.players.get(vid); if (!v || !local) return null;
-        const zn = zone || 'chest';
-        const d = applyDamage(local, v, local.weapon, ZONE_M[zn] || 1, zn === 'head', zn, 1);
-        return { dmg: d, hp: +v.hp.toFixed(1), armor: +v.armor.toFixed(1), helmet: v.helmet, dead: v.dead, localPitch: +local.pitch.toFixed(4), localYaw: +local.yaw.toFixed(4) };
-      },
-      headkick: function () { triggerHeadKick(); return { pitch: local.pitch, yaw: local.yaw }; },
-      pickWids: function () { return G.pickups.map(function (it) { return it.type === 'weapon' ? it.wid : null; }); },
-      weapons: function () { return WEAPONS.map(function (w) { return w.id; }); },
-      give: function (id) { if (!local) return; const w = WEAPONS[WI[id]]; local.slots[w.slot] = id; local.mag[id] = w.magSize; local.reserve[id] = w.maxReserve; local.weapon = WI[id]; updateViewModel(); return local.weapon; },
-      jump: function () { if (local) { local.vy = JUMPV; local.onGround = false; } },
-      maxY: function () { return local ? local.y : null; },
-      /* 测试用：直接设朝向（不经目标点换算），方便截固定角度 */
-      look: function (yaw, pitch) {
-        if (!local) return null;
-        local.yaw = yaw; local.pitch = pitch;
-        return [+local.yaw.toFixed(3), +local.pitch.toFixed(3)];
-      },
-      aim: function (tx, ty, tz) {
-        if (!local) return;
-        const dx = tx - local.x, dz = tz - local.z;
-        const dy = ty - (local.y + EYE);
-        local.yaw = Math.atan2(-dx, -dz);
-        local.pitch = Math.atan2(dy, Math.hypot(dx, dz));
-      },
-      fire: function () { mouseDown = true; if (local) { local.upNeedRelease = false; local.triggerId = (local.triggerId || 0) + 1; } localFire(); mouseDown = false; return G.dbgRes || null; },
-      fireNow: function () {
-        if (!local) return null;
-        local.nextShot = 0;
-        local.upNeedRelease = false;
-        const p0 = local.pitch, y0 = local.yaw;
-        localFire();
-        return { dP: +(local.pitch - p0).toFixed(4), dY: +(local.yaw - y0).toFixed(4),
-                 recovP: +(local.recovP || 0).toFixed(4), mag: local.mag[WEAPONS[local.weapon].id] };
-      },
-      /* 调试：记录本机每次实际射出的时间戳（核对真实射速 / 三连发间隔） */
-      recShots: function (on) { G.recShots = !!on; if (on) G.dbgShots = []; return true; },
-      shotTimes: function () { return (G.dbgShots || []).slice(); },
-      // Glock / FAMAS 三连发：直接触发一组（首发立刻射出，第 2/3 发由帧循环按 CS 1.6 间隔补射）
-      triple: function () {
-        if (!local) return null;
-        const w = WEAPONS[local.weapon];
-        local.nextShot = 0;
-        const before = local.mag[w.id];
-        const ok = tripleFire();
-        return { ok: ok, wid: w.id, magBefore: before, magAfter: local.mag[w.id],
-                 nextShot: Math.round((local.nextShot || 0) - performance.now()) };
-      },
-      // 调真正挂在右键/tScope 上的入口，用来验证交互接线
-      tripleToggle: function () {
-        if (!local) return null;
-        const cw = WEAPONS[local.weapon];
-        if (cw && cw.burst) tripleFire();
-        return { wid: cw ? cw.id : null, mag: cw ? local.mag[cw.id] : 0,
-                 nextShot: Math.round((local.nextShot || 0) - performance.now()) };
-      },
-      tripleState: function () {
-        if (!local) return null;
-        const w = WEAPONS[local.weapon];
-        return { wid: w.id, burst: w.burst || 0, mag: local.mag[w.id],
-                 nextShot: Math.round((local.nextShot || 0) - performance.now()) };
-      },
-      // 调试用：直接摆弹匣余量，测"只剩一两发时齐射只打剩余数量"
-      setMag: function (n) {
-        if (!local) return null;
-        const w = WEAPONS[local.weapon];
-        local.mag[w.id] = Math.max(0, Math.round(n || 0));
-        return { wid: w.id, mag: local.mag[w.id] };
-      },
-      /* ---- 联机调试 ---- */
-      // 联机状态快照：延迟、时间轴、缓冲深度、重连计数
-      netState: function () {
-        const now = performance.now();
-        return {
-          mode: Net.mode, isHost: !!G.isHost, code: Net.roomCode,
-          game: G.mode, linked: !!Net.mainConn, localId: G.localId,
-          rtt: Math.round(Net.rtt || 0), rttAge: Math.round(now - (Net.rttAt || 0)),
-          silent: Math.round(now - (Net.lastRecv || 0)),
-          tq: Math.round(G.tq || 0), tqLatest: Math.round(G.tqLatest || 0),
-          clk: (G.clkOff == null) ? null : Math.round(G.clkOff),
-          interp: Math.round(netInterp()), jit: Math.round(G.snapJit || 0),
-          gap: Math.round(G.snapGap || 0),
-          conns: Net.conns.length, rejoinTries: Net.rejoinTries || 0,
-          hostSilent: !!Net.hostSilent, reenter: !!Net.reenterPending
-        };
-      },
-      // 某个远端玩家的采样队列（验证插值缓冲是否在正常积累）
-      netPlayer: function (id) {
-        const p = G.players.get(id == null ? (G.localId === 1 ? 2 : 1) : id);
-        if (!p) return null;
-        return {
-          id: p.id, name: p.name,
-          pos: [Math.round(p.x * 100) / 100, Math.round(p.y * 100) / 100, Math.round(p.z * 100) / 100],
-          snaps: p.snaps ? p.snaps.length : 0,
-          q0: p.snaps && p.snaps.length ? p.snaps[0].q : 0,
-          qN: p.snaps && p.snaps.length ? p.snaps[p.snaps.length - 1].q : 0,
-          hasSmooth: !!p.hasSmooth, sqLast: p.sqLast || 0
-        };
-      },
-      // 把远端玩家的采样队列连续记 n 帧的 x/z，用来判断"是否匀速、有没有跳变"
-      netTrace: function (id, n) {
-        const p = G.players.get(id);
-        if (!p) return null;
-        const out = [];
-        const t0 = performance.now();
-        return new Promise(function (res) {
-          const step = function () {
-            out.push([Math.round((performance.now() - t0)), Math.round(p.x * 1000) / 1000, Math.round(p.z * 1000) / 1000]);
-            if (out.length >= (n || 30)) res(out);
-            else requestAnimationFrame(step);
-          };
-          step();
-        });
-      },
-      /* 插值单元测试：手动塞一批采样点（q 从 1 连续编号），把渲染时钟摆到指定位置，
-         再按固定步长调用 clientSmooth，逐步返回插值后的坐标。
-         feedX 非空时还会按 50ms 一个点持续喂新快照，模拟"主机在发、玩家在匀速走"。
-         判据（测试脚本里用）：输出位移应当恒定，且不出现超过单帧正常位移的跳变。 */
-      netInject: function (pts, tq0) {
-        const id = (G.localId === 1) ? 2 : 1;
-        let p = G.players.get(id);
-        if (!p) { p = createPlayer(id, '测试员', 'T'); G.players.set(id, p); }
-        p.hasSmooth = true;
-        p.snaps = (pts || []).map(function (pt, i) {
-          return { q: i + 1, t: (i + 1) * SNAP_MS, x: pt[0], y: 0, z: pt[1], yaw: 0, pitch: 0 };
-        });
-        if (p.snaps.length) { p.x = p.snaps[0].x; p.z = p.snaps[0].z; p.y = 0; }
-        G.snapJit = 0;
-        G.clkOff = 0;
-        G.tqLatest = p.snaps.length * SNAP_MS;
-        G.tq = (tq0 == null) ? (G.tqLatest - netInterp()) : tq0;
-        return { id: id, snaps: p.snaps.length, tq: G.tq, tqLatest: G.tqLatest, interp: netInterp() };
-      },
-      netStep: function (dt, n, feedX) {
-        const id = (G.localId === 1) ? 2 : 1;
-        const p = G.players.get(id);
-        if (!p) return null;
-        const out = [];
-        let acc = 0;
-        const step = dt || (1 / 60);
-        for (let i = 0; i < (n || 10); i++) {
-          if (feedX != null && p.snaps.length) {
-            acc += step * 1000;
-            while (acc >= SNAP_MS) {
-              acc -= SNAP_MS;
-              const last = p.snaps[p.snaps.length - 1];
-              p.snaps.push({ q: last.q + 1, t: last.t + SNAP_MS, x: last.x + feedX, y: 0, z: last.z, yaw: 0, pitch: 0 });
-              if (p.snaps.length > 12) p.snaps.shift();
-              G.tqLatest = p.snaps[p.snaps.length - 1].t;
-            }
-          }
-          clientSmooth(step);
-          out.push([Math.round(p.x * 1000) / 1000, Math.round(p.z * 1000) / 1000]);
-        }
-        return out;
-      },
-      netClear: function () {
-        const id = (G.localId === 1) ? 2 : 1;
-        const p = G.players.get(id);
-        if (p) { removePlayerMesh(p); G.players.delete(id); }
-        G.tq = null; G.tqLatest = null; G.clkOff = null; G.snapJit = 0;
-        return true;
-      },
-      // 按住/松开某个动作（等同键盘按住），联机移动测试用
-      hold: function (act, on) {
-        const c = binds[act];
-        if (!c) return null;
-        keys[c] = !!on;
-        return { act: act, code: c, on: !!on, input: readInput() };
-      },
-      /* ---- 本地总线联机（同源两个页面之间用 BroadcastChannel 冒充 P2P 通道）----
-         用途：公网信令服务器不可用时，仍然能把「主机/客户端」这一整套业务逻辑跑通并验证：
-         进房、开局、快照、插值、ping、掉线保留座位、同名接管。 */
-      busHost: function (room) {
-        if (Net.busCh) { try { Net.busCh.close(); } catch (e) { } }
-        const ch = new BroadcastChannel('ia_bus_' + (room || 'room'));
-        const c = makeConn(
-          function (o) { ch.postMessage({ to: 'c', d: o }); },
-          function () { }
-        );
-        ch.onmessage = function (ev) {
-          const m = ev.data || {};
-          if (m.to !== 'h') return;
-          c.lastAt = performance.now();
-          if (c.onData) c.onData(m.d);
-        };
-        attachHostConn(c);
-        Net.busCh = ch;
-        Net.mode = 'host';
-        G.isHost = true;
-        return { conns: Net.conns.length, code: Net.roomCode };
-      },
-      busClient: function (room, name) {
-        if (Net.busCh) { try { Net.busCh.close(); } catch (e) { } }
-        const ch = new BroadcastChannel('ia_bus_' + (room || 'room'));
-        const c = makeConn(
-          function (o) { ch.postMessage({ to: 'h', d: o }); },
-          function () { }
-        );
-        ch.onmessage = function (ev) {
-          const m = ev.data || {};
-          if (m.to !== 'c') return;
-          Net.lastRecv = performance.now();
-          clientHandle(m.d);
-        };
-        Net.mode = 'client';
-        Net.hostSilent = false;
-        Net.rejoinTries = 0;
-        G.isHost = false;
-        Net.mainConn = c;
-        Net.lastRecv = performance.now();
-        ch.postMessage({ to: 'h', d: { t: 'join', name: name || '总线玩家' } });
-        Net.busCh = ch;
-        return { mode: Net.mode, linked: !!Net.mainConn };
-      },
-      // 模拟"客户端这条链路彻底死掉"（含掉线时的界面处理），主机那边照 12 秒超时把座位保留下来
-      busKillClient: function () {
-        if (Net.busCh) { try { Net.busCh.close(); } catch (e) { } Net.busCh = null; }
-        Net.mainConn = null;
-        if (G.mode === 'playing') { Net.reenterPending = true; exitToLobby(true); }
-        return { game: G.mode, reenter: !!Net.reenterPending };
-      },
-      // 探针：在一次调用里连续开火 n 发，逐发记录 pitch/yaw 变化（不受渲染帧率和回正干扰）
-      // keep=true 时不清零连发计数，用来观察长连发的左右换向
-      sprayProbe: function (wid, n, keep) {
-        if (!local) return null;
-        const w = WEAPONS[WI[wid] || 0];
-        if (!w) return null;
-        G.noFx = true;
-        local.weapon = WI[wid];
-        local.mag[w.id] = 999;
-        if (!keep) { local.shotCount = 0; local.recovP = 0; local.recovY = 0; local.kickDir = 1; }
-        const p0 = local.pitch, y0 = local.yaw;
-        const arr = [];
-        const prevNoFx = G.noFx;
-        for (let i = 0; i < n; i++) {
-          local.nextShot = 0;
-          const a = local.pitch, b = local.yaw;
-          mouseDown = true; localFire(); mouseDown = false;
-          arr.push({ dP: +(local.pitch - a).toFixed(5), dY: +(normAngle(local.yaw - b)).toFixed(5),
-                     absP: +local.pitch.toFixed(5),
-                     recovP: +(local.recovP || 0).toFixed(5), recovY: +(local.recovY || 0).toFixed(5) });
-        }
-        G.noFx = prevNoFx;
-        return { p0: +p0.toFixed(5), totalP: +(local.pitch - p0).toFixed(5),
-                 totalY: +(normAngle(local.yaw - y0)).toFixed(5), arr: arr };
-      },
-      setNoFx: function (v) { G.noFx = !!v; return !!G.noFx; },
-      /* 探针：量"这一枪射出去偏离准心的角度"，air=true 时强制按腾空状态算 */
-      devProbe: function (wid, air, n) {
-        if (!local) return null;
-        const w = WEAPONS[WI[wid]]; if (!w) return null;
-        const oldG = local.onGround, oldNoFx = G.noFx;
-        G.noFx = true; local.onGround = !air; local.weapon = WI[wid]; local.mag[wid] = 999;
-        const out = { air: !local.onGround, spread: +currentSpread(local, w).toFixed(4), deg: [] };
-        for (let i = 0; i < (n || 6); i++) {
-          local.nextShot = 0;
-          const yaw = local.yaw, pitch = local.pitch;
-          const seq = (local.fireSeq = (local.fireSeq || 0) + 1);
-          const d = spreadDir(yaw, pitch, currentSpread(local, w), seq);
-          const b = dirFrom(yaw, pitch);
-          const dot = Math.min(1, d.x * b.x + d.y * b.y + d.z * b.z);
-          out.deg.push(+(Math.acos(dot) * 180 / Math.PI).toFixed(2));
-        }
-        local.onGround = oldG; G.noFx = oldNoFx;
-        return out;
-      },
-      // 探针：把 lastShotAt 往回拨，手动步进 recoverRecoil，验证停火回正
-      recoverProbe: function (steps) {
-        if (!local) return null;
-        local.lastShotAt = performance.now() - 200;
-        for (let i = 0; i < steps; i++) { local.lastShotAt -= 16; recoverRecoil(0.016); }
-        return { pitch: +local.pitch.toFixed(5), yaw: +local.yaw.toFixed(5),
-                 recovP: +(local.recovP || 0).toFixed(5), recovY: +(local.recovY || 0).toFixed(5),
-                 bloom: +(local.bloom || 0).toFixed(5) };
-      },
-      // 测试用：临时加一堵墙（只加碰撞体，不建模型）
-      testWall: function (cx, cy, cz, sx, sy, sz) {
-        if (typeof window.__IAwallBase !== 'number') window.__IAwallBase = colliders.length;
-        colliders.push({ min: [cx - sx / 2, cy - sy / 2, cz - sz / 2], max: [cx + sx / 2, cy + sy / 2, cz + sz / 2] });
-        return colliders.length - window.__IAwallBase;
-      },
-      clearTestWalls: function () {
-        if (typeof window.__IAwallBase === 'number') { colliders.length = window.__IAwallBase; window.__IAwallBase = undefined; }
-        return colliders.length;
-      },
-      collidersInfo: function () {
-        return colliders.map(function (c, i) {
-          return [i, +c.min[0].toFixed(1), +c.min[1].toFixed(1), +c.min[2].toFixed(1),
-            +c.max[0].toFixed(1), +c.max[1].toFixed(1), +c.max[2].toFixed(1)];
-        });
-      },
-      decalsInfo: function () {
-        return decals.filter(function (d) { return d.inUse; }).map(function (d) {
-          return { dark: d.m.material.map === decalTexDark, visible: d.m.visible,
-            x: +d.m.position.x.toFixed(2), y: +d.m.position.y.toFixed(2), z: +d.m.position.z.toFixed(2),
-            ms: Math.round(d.until - performance.now()) };
-        });
-      },
-      volInfo: function () {
-        return { volume: Snd.volume, gain: Snd.master ? +Snd.master.gain.value.toFixed(3) : null,
-          saved: localStorage.getItem('ia_vol'), ready: Snd.ready };
-      },
-      hudSlots: function () {
-        const out = [];
-        for (let n = 1; n <= 3; n++) {
-          const r = hudSlots && hudSlots[n];
-          if (!r) continue;
-          const cs = getComputedStyle(r.el);
-          out.push({ slot: n, name: r.nm.textContent, hidden: r.el.classList.contains('hide'),
-            cur: r.el.classList.contains('cur'), color: cs.color, display: cs.display });
-        }
-        return out;
-      },
-      setVol: function (v) {
-        Snd.setVolume(v);
-        localStorage.setItem('ia_vol', String(Snd.volume));
-        const a = $('vol'), b = $('vol2');
-        if (a) a.value = Snd.volume; if (b) b.value = Snd.volume;
-        const av = $('volV'), bv = $('volV2');
-        if (av) av.textContent = Snd.volume; if (bv) bv.textContent = Snd.volume;
-        return Snd.volume;
-      },
-      // 测试用：从 (x1,z1) 朝 (x2,y2,z2) 打一发，返回弹道结果 + 实际扣血
-      penShot: function (wid, x1, z1, x2, y2, z2) {
-        const w = WEAPONS[WI[wid]];
-        if (!w) return null;
-        const h = ((local && local.input.crouch) ? EYE_C : EYE) + (local ? local.y : 0);
-        const o = [x1, h, z1];
-        const d = { x: x2 - x1, y: y2 - h, z: z2 - z1 };
-        const L = Math.hypot(d.x, d.y, d.z);
-        d.x /= L; d.y /= L; d.z /= L;
-        const res = traceShot(local, o[0], o[1], o[2], d, w.range, w.wallPen);
-        let dealt = null;
-        if (res.player) dealt = applyDamage(local, res.player, WI[wid], res.zone ? res.zone.m : 1, res.head, res.zone ? res.zone.n : 'chest', res.wallMul);
-        return {
-          hit: !!res.player, id: res.player ? res.player.id : null, zone: res.zone ? res.zone.n : null,
-          t: +res.t.toFixed(2), walls: res.walls, wallMul: +res.wallMul.toFixed(3), blocked: res.blocked,
-          dmg: dealt, hpAfter: res.player ? res.player.hp : null,
-          hits: (res.hits || []).map(function (h) {
-            return { id: h.player.id, zone: h.zone ? h.zone.n : null, wallMul: +h.wallMul.toFixed(3) };
-          })
-        };
-      },
-      // 1.12.0 回归用：把弹道沿线上的人都结算一遍，返回每次扣血
-      penAll: function (wid, x1, z1, x2, y2, z2) {
-        const w = WEAPONS[WI[wid]];
-        if (!w || !local) return null;
-        const h = ((local.input.crouch) ? EYE_C : EYE) + local.y;
-        const d = { x: x2 - x1, y: y2 - h, z: z2 - z1 };
-        const L = Math.hypot(d.x, d.y, d.z) || 1;
-        d.x /= L; d.y /= L; d.z /= L;
-        const res = traceShot(local, x1, h, z1, d, w.range, w.wallPen);
-        const out = [];
-        (res.hits || []).forEach(function (hh) {
-          const dd = applyDamage(local, hh.player, WI[wid], hh.zone ? hh.zone.m : 1,
-            !!hh.head, hh.zone ? hh.zone.n : 'chest', hh.wallMul || 1);
-          out.push({ id: hh.player.id, dmg: dd, hp: hh.player.hp, dead: hh.player.dead });
-        });
-        return { n: out.length, list: out, score: [G.score.T, G.score.CT], kills: local.kills };
-      },
-      qaRespawn: function () {
-        if (!local) {
-          local = G.players.get(G.localId);
-          if (!local) { local = createPlayer(G.localId, '我', 'T'); G.players.set(G.localId, local); }
-        }
-        local.yaw = 2.31; local.pitch = 0.42;
-        respawnPlayer(local);
-        return { yaw: +local.yaw.toFixed(3), pitch: +local.pitch.toFixed(3), team: local.team };
-      },
-      qaSpecCount: function () {
-        const e = document.getElementById('specCount');
-        return e ? { disp: e.style.display, txt: e.textContent } : null;
-      },
-      qaSnap: function () { hostSnapshot(); return true; },
-      qaClearArmor: function () { G.players.forEach(function (p) { p.armor = 0; }); return true; },
-      qaArmor: function (id) { const p = G.players.get(id); return p ? p.armor : null; },
-      qaHcfN: function () { return G.dbgHcfN || 0; },
-      qaHitFxN: function () { return G.dbgHitFx || 0; },
-      hitMark: function () {
-        const h = document.getElementById('hitmarker');
-        return h ? { on: h.classList.contains('on'), head: h.classList.contains('head') } : null;
-      },
-      fireDbg: function () { return G.dbgFireRes || null; },
-      pend: function () {
-        return { seq: (local && local.fireSeq) || 0,
-          hits: (local && local.pendHits) ? Object.keys(local.pendHits).map(function (k) { const e = local.pendHits[k]; return { v: e.v, head: e.head }; }) : [] };
-      },
-      guard: function (id, ms) {
-        const p = G.players.get(id); if (!p) return null;
-        p.spawnGuardUntil = ms ? performance.now() + ms : 0;
-        return p.spawnGuardUntil;
-      },
-      wtable: function () {
-        return WEAPONS.map(function (w) {
-          return { id: w.id, name: w.name, slot: w.slot, dmg: w.dmg, pen: w.pen, rmod: w.rmod, rpm: w.rpm,
-            magSize: w.magSize, maxReserve: w.maxReserve, pellets: w.pellets || 1, sound: w.sound, reload: w.reload,
-            wallPen: w.wallPen, range: w.range, melee: !!w.melee };
-        });
-      },
-      sndAudit: function () {
-        const sk = Object.keys(Snd.samples || {});
-        return WEAPONS.filter(function (w) { return !w.melee; }).map(function (w) {
-          const g = GUN_SFX[w.sound] || null;
-          const sg = SND_GUNS[w.sound] || null;
-          return { id: w.id, name: w.name, sound: w.sound, gunSfx: !!g,
-            key: g ? g.key : null, keyOk: !!(g && sk.indexOf(g.key) >= 0),
-            synth: !!sg, samplesLoaded: sk.length, sampleKeys: sk.slice() };
-        });
-      },
-      sndShot: function (id) {
-        const w = WEAPONS[WI[id]]; if (!w) return null;
-        Snd._last = null;
-        Snd.shot(w.sound, 0);
-        return { id: w.id, sound: w.sound, last: Snd._last, n: Snd.n || 0, ready: !!Snd.ready,
-          samples: Object.keys(Snd.samples || {}) };
-      },
-      qaSelfHp: function () { return local ? { hp: local.hp, armor: local.armor, dead: local.dead } : null; },
-      qaWarpOther: function (id, x, z) {
-        const p = G.players.get(id);
-        if (!p) return false;
-        p.x = x; p.z = z; p.y = 0; p.vy = 0; p.vx = 0; p.vz = 0;
-        return true;
-      },
-      qaClearAllArmor: function () { G.players.forEach(function (p) { p.armor = 0; }); return true; },
-      qaForceFullHp: function () {
-        G.players.forEach(function (p) { if (!p.dead) p.hp = MAX_HP; });
-        return true;
-      },
-      qaSkill: function (wid) {
-        if (!local) return null;
-        local.weapon = WI[wid];
-        updateViewModel();
-        return WEAPONS[local.weapon].id;
-      },
-      // 测试专用：把手上这把枪的弹匣与备弹压满（不改动游戏内的弹匣规则）
-      qaAmmo: function () {
-        if (!local) return null;
-        const w = WEAPONS[local.weapon];
-        if (!w || w.melee) return null;
-        const cap = w.mag || w.clip || 30;
-        local.mag[w.id] = cap;
-        local.reserve[w.id] = w.reserve || 120;
-        local.reloading = false;
-        local.nextShot = 0;
-        return { w: w.id, mag: local.mag[w.id] };
-      },
-      // 测试专用：扫描静态世界里的「同向共面重叠」，这种重叠在渲染时会出现贴图闪烁
-      qaZfight: function () {
-        const bs = [];
-        for (let i = 0; i < worldGroup.children.length; i++) {
-          const m = worldGroup.children[i];
-          const b = m.userData && m.userData.box;
-          if (b && m.geometry && m.geometry.type === 'BoxGeometry') bs.push({ i: i, b: b });
-        }
-        const EPS = 0.004, MINO = 0.05;
-        function ov(a1, a2, b1, b2) { return Math.min(a2, b2) - Math.max(a1, b1); }
-        const list = [];
-        for (let x = 0; x < bs.length; x++) {
-          for (let y = x + 1; y < bs.length; y++) {
-            const A = bs[x].b, B = bs[y].b;
-            const ax = [A[0] - A[3] / 2, A[0] + A[3] / 2], ay = [A[1] - A[4] / 2, A[1] + A[4] / 2], az = [A[2] - A[5] / 2, A[2] + A[5] / 2];
-            const bx = [B[0] - B[3] / 2, B[0] + B[3] / 2], by = [B[1] - B[4] / 2, B[1] + B[4] / 2], bz = [B[2] - B[5] / 2, B[2] + B[5] / 2];
-            let f = null, at = 0;
-            if (Math.abs(ax[0] - bx[0]) < EPS && ov(ay[0], ay[1], by[0], by[1]) > MINO && ov(az[0], az[1], bz[0], bz[1]) > MINO) { f = '-x'; at = ax[0]; }
-            else if (Math.abs(ax[1] - bx[1]) < EPS && ov(ay[0], ay[1], by[0], by[1]) > MINO && ov(az[0], az[1], bz[0], bz[1]) > MINO) { f = '+x'; at = ax[1]; }
-            else if (Math.abs(ay[0] - by[0]) < EPS && ov(ax[0], ax[1], bx[0], bx[1]) > MINO && ov(az[0], az[1], bz[0], bz[1]) > MINO) { f = '-y'; at = ay[0]; }
-            else if (Math.abs(ay[1] - by[1]) < EPS && ov(ax[0], ax[1], bx[0], bx[1]) > MINO && ov(az[0], az[1], bz[0], bz[1]) > MINO) { f = '+y'; at = ay[1]; }
-            else if (Math.abs(az[0] - bz[0]) < EPS && ov(ax[0], ax[1], bx[0], bx[1]) > MINO && ov(ay[0], ay[1], by[0], by[1]) > MINO) { f = '-z'; at = az[0]; }
-            else if (Math.abs(az[1] - bz[1]) < EPS && ov(ax[0], ax[1], bx[0], bx[1]) > MINO && ov(ay[0], ay[1], by[0], by[1]) > MINO) { f = '+z'; at = az[1]; }
-            if (f) list.push({ a: bs[x].i, b: bs[y].i, f: f, at: +at.toFixed(3), A: A.map(function (v) { return +v.toFixed(2); }), B: B.map(function (v) { return +v.toFixed(2); }) });
-          }
-        }
-        return { boxes: bs.length, n: list.length, list: list.slice(0, 120) };
-      },
-      // 测试专用：切图并立即重建世界（不等开局）
-      qaBuild: function (m) {
-        if (m) cfgSet({ mode: cfgGet().mode, map: m });
-        if (!renderer) initRender();
-        buildWorld();
-        return G.worldMap;
-      },
-      qaSetAim: function (yaw, pitch) {
-        if (!local) return null;
-        local.yaw = yaw || 0; local.pitch = pitch || 0;
-        return { yaw: local.yaw, pitch: local.pitch };
-      },
-      qaKnife: function () {
-        if (!local) return null;
-        local.nextShot = 0;
-        const before = [];
-        G.players.forEach(function (p) { if (p.id !== G.localId) before.push([p.id, p.hp]); });
-        const ok = meleeAttack(1);
-        const after = [];
-        G.players.forEach(function (p) { if (p.id !== G.localId) after.push([p.id, p.hp]); });
-        return { ok: ok, before: before, after: after, dbg: G.dbgMelee || null };
-      },
-      tp: function (x, z) { if (local) { local.x = x; local.z = z; } },
-      tp3: function (x, y, z) { if (local) { local.x = x; local.y = y; local.z = z; local.vy = 0; local.onGround = false; } },
-      /* 测试用：在场的假人（inPlay=true 才会被弹道判定命中） */
-      target: function (x, z, team) {
-        const id = 900;
-        const old = G.players.get(id);
-        if (old) { removePlayerMesh(old); G.players.delete(id); }
-        const p = createPlayer(id, 'TARGET', team === 'T' ? 'T' : 'CT');
-        p.x = x; p.z = z; p.y = 0; p.inPlay = true; p.spec = false; p.dead = false; p.hp = MAX_HP;
-        G.players.set(id, p);
-        if (G.started) addPlayerMesh(p);
-        return id;
-      },
-      dummy: function (x, z) {
-        const old = G.players.get(900);
-        if (old) { removePlayerMesh(old); G.players.delete(900); }
-        const p = createPlayer(900, 'DUMMY', 'CT');
-        p.x = x; p.y = 0; p.z = z;
-        G.players.set(900, p);
-        if (G.started) addPlayerMesh(p);
-        return 1;
-      },
-      dummyT: function (x, z) {
-        const old = G.players.get(901);
-        if (old) { removePlayerMesh(old); G.players.delete(901); }
-        const p = createPlayer(901, 'DUMMYT', 'T');
-        p.x = x; p.y = 0; p.z = z;
-        G.players.set(901, p);
-        if (G.started) addPlayerMesh(p);
-        return 1;
-      },
-      hpOf: function (id) { const p = G.players.get(id); return p ? { hp: p.hp, armor: p.armor, dead: p.dead } : null; },
-      // 测试用：伪造一个连上的客户端（不真联网），用来验证掉线超时清理
-      fakeConn: function (id) {
-        const c = makeConn(function () { }, function () { });
-        attachHostConn(c);
-        const p = createPlayer(id, 'GHOST', 'CT');
-        p.x = 0; p.y = 0; p.z = 20;
-        G.players.set(id, p);
-        if (G.started) addPlayerMesh(p);
-        c.pid = id;
-        return this.netState();
-      },
-      pong: function () { for (let i = 0; i < Net.conns.length; i++) Net.conns[i].lastAt = performance.now(); },
-      setSky: function (uri) {
-        return new Promise(function (res) {
-          const img = new Image();
-          img.onload = function () {
-            const c = document.createElement('canvas');
-            c.width = 1600; c.height = 900;
-            c.getContext('2d').drawImage(img, 0, 0, 1600, 900);
-            const t = new THREE.CanvasTexture(c);
-            t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearFilter;
-            scene.background = t;
-            G.frostSky = t;
-            res(1);
-          };
-          img.onerror = function () { res(0); };
-          img.src = uri;
-        });
-      },
-      sensInfo: function () {
-        return {
-          gen: sensGen, scoped: sensScoped, ads: sensAds,
-          k: +(sens * (sensGen / 8)).toFixed(6),
-          kScoped: +(sens * 0.30 * (sensScoped / 8)).toFixed(6),
-          kAds: +(sens * 0.30 * (sensAds / 8)).toFixed(6),
-          nowK: +(viewSensK()).toFixed(6),
-          scopedNow: !!(local && local.scoped),
-          sniper: { awp: isSniperScope(WEAPONS[WI['awp']]), scout: isSniperScope(WEAPONS[WI['scout']]), sg550: isSniperScope(WEAPONS[WI['sg550']]), g3sg1: isSniperScope(WEAPONS[WI['g3sg1']]), aug: isSniperScope(WEAPONS[WI['aug']]), sg552: isSniperScope(WEAPONS[WI['sg552']]) },
-          savedGen: localStorage.getItem('ia_sens'),
-          savedScoped: localStorage.getItem('ia_sens_scope'),
-          savedAds: localStorage.getItem('ia_sens_ads')
-        };
-      },
-      dir: function () {
-        const v = camera.getWorldDirection(new THREE.Vector3());
-        return [+v.x.toFixed(3), +v.y.toFixed(3), +v.z.toFixed(3)];
-      },
-      pick: function (nx, ny) {
-        const rc = new THREE.Raycaster();
-        rc.setFromCamera(new THREE.Vector2(nx, ny), camera);
-        const hits = rc.intersectObject(worldGroup, true);
-        if (!hits.length) return null;
-        const o = hits[0].object;
-        o.geometry.computeBoundingBox();
-        const b = o.geometry.boundingBox.clone().applyMatrix4(o.matrixWorld);
-        return {
-          dist: +hits[0].distance.toFixed(2),
-          color: o.material && o.material.color ? o.material.color.getHexString() : null,
-          box: [+b.min.x.toFixed(2), +b.min.y.toFixed(2), +b.min.z.toFixed(2), +b.max.x.toFixed(2), +b.max.y.toFixed(2), +b.max.z.toFixed(2)]
-        };
-      },
-      // 测试用：找出共面（会 Z-fighting 闪烁）的两个盒子
-      coplanar: function () {
-        const list = [];
-        worldGroup.traverse(function (o) {
-          if (!o.isMesh || !o.geometry || !o.geometry.boundingBox) {
-            if (o.isMesh && o.geometry) o.geometry.computeBoundingBox();
-          }
-          if (!o.isMesh || !o.geometry.boundingBox) return;
-          const b = o.geometry.boundingBox.clone().applyMatrix4(o.matrixWorld);
-          list.push(b);
-        });
-        const out = [];
-        const eps = 0.004;
-        for (let i = 0; i < list.length; i++) {
-          for (let j = i + 1; j < list.length; j++) {
-            const a = list[i], b = list[j];
-            let axes = 0, faces = 0;
-            for (let k = 0; k < 3; k++) {
-              const lo = Math.max(a.min.getComponent(k), b.min.getComponent(k));
-              const hi = Math.min(a.max.getComponent(k), b.max.getComponent(k));
-              if (hi - lo <= 1e-4) continue;              // 该轴没有重叠
-              axes++;
-              const d1 = Math.abs(a.min.getComponent(k) - b.min.getComponent(k));
-              const d2 = Math.abs(a.max.getComponent(k) - b.max.getComponent(k));
-              const d3 = Math.abs(a.min.getComponent(k) - b.max.getComponent(k));
-              const d4 = Math.abs(a.max.getComponent(k) - b.min.getComponent(k));
-              if (Math.min(d1, d2, d3, d4) < eps) faces++;
-            }
-            if (axes >= 2 && faces >= 1) {
-              out.push({
-                a: [+a.min.x.toFixed(2), +a.min.y.toFixed(2), +a.min.z.toFixed(2), +a.max.x.toFixed(2), +a.max.y.toFixed(2), +a.max.z.toFixed(2)],
-                b: [+b.min.x.toFixed(2), +b.min.y.toFixed(2), +b.min.z.toFixed(2), +b.max.x.toFixed(2), +b.max.y.toFixed(2), +b.max.z.toFixed(2)]
-              });
-            }
-          }
-        }
-        return out;
-      },
-      // 测试用：伪装成「主机已经失联」的客户端，验证幽灵玩家会被清掉
-      simulateHostLoss: function () {
-        Net.mode = 'client';
-        Net.mainConn = makeConn(function () { }, function () { });
-        Net.lastRecv = performance.now() - 9000;
-        Net.hostSilent = false;
-        const p = createPlayer(888, 'FAKE', 'CT');
-        p.x = 3; p.y = 0; p.z = 20;
-        G.players.set(888, p);
-        if (G.started) addPlayerMesh(p);
-        return this.netTopo();
-      },
-      netTopo: function () {
-        return { conns: Net.conns.length, ids: Array.from(G.players.keys()), meshes: G.players.size };
-      },
-      vitals: function (hp, armor, helmet) {
-        if (!local) return null;
-        if (hp != null) local.hp = hp;
-        if (armor != null) local.armor = armor;
-        if (helmet != null) local.helmet = !!helmet;
-        return { hp: local.hp, armor: local.armor, helmet: local.helmet };
-      },
-      pickupsInfo: function () {
-        return G.pickups.map(function (it) {
-          return { id: it.id, type: it.type, wid: it.wid, x: it.x, z: it.z, active: it.active };
-        });
-      },
-      snd: function () {
-        const a = Snd.analyser;
-        let peak = 0;
-        if (a) {
-          const arr = new Float32Array(a.fftSize);
-          a.getFloatTimeDomainData(arr);
-          for (let i = 0; i < arr.length; i++) peak = Math.max(peak, Math.abs(arr[i]));
-        }
-        return {
-          ready: !!Snd.ready,
-          samples: Object.keys(Snd.samples),
-          peak: +peak.toFixed(4),
-          last: Snd._last || null,
-          n: Snd.n || 0
-        };
-      }
     };
   }
 
